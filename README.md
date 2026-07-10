@@ -18,6 +18,7 @@
 - 直接发送或回复 `是…吗`、`有…吗`、`是…还是…`、`有…还是…`，Bot 半随机地回复一个内容
 - 直接发送或回复 `是不是…`、`有没有…`、`会不会…`、`能不能…`、`…行不行`、`这么有…`，Bot 半随机地回复一个内容
 - 直接发送或回复 `//lang code` 执行代码（可多行），目前支持 Go、JavaScript，如 `//js Math.sin(45)`
+- 直接发送或回复 `/ai <问题>`，Bot 调用 AI 回答；引用一条消息后发送 `/ai <指令>`（如 `总结`、`翻译成英文`），Bot 将被引用消息与指令一起交给 AI 处理
 - 转发 Telegram channel 消息到 Twitter、Mastodon
 
 ## 部署到 Vercel
@@ -29,6 +30,8 @@
 - `DB_URI`：（可选）MongoDB 的连接 URI。用于置顶、转发功能，不需要这些功能则不配置
 - `DB_NAME`：（可选）MongoDB 的数据库名称。同上，可不配置
 - `FORWARD_CONFIG`：（可选）转发功能配置，JSON 字符串，具体字段见 [部署到 Server](#部署到-Server)。无需该功能则不配置
+- `AI_API_KEY`：（可选）Google AI Studio 的 API Key，用于 `/ai` 命令。可在 https://aistudio.google.com/app/apikey 申请
+- `AI_MODEL`：（可选）调用的 Gemini 模型，默认 `gemini-pro`。如需 `gemini-1.5-flash`、`gemini-1.5-pro` 等请显式指定
 
 设置完成后，访问 `https://your-domain.vercel.app/?key=<refresh_key>` 对 Webhook 初始化即可。
 
@@ -42,6 +45,8 @@
   "refresh_key": "secret",
   "db_uri": "mongodb+srv://...",
   "db_name": "bendan",
+  "ai_api_key": "Google AI Studio 的 API Key",
+  "ai_model": "gemini-pro",
   "forward_config": {
     "group": {
       "id": "channel 关联群组 ID，可通过 //whoami 指令查询",
