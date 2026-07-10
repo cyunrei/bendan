@@ -49,6 +49,10 @@ func Handle(update *tgbotapi.Update) {
 		return
 	}
 
+	if !IsAllowed(message) {
+		return
+	}
+
 	//log.Printf("[%s] says: %s", message.From.UserName, message.Text)
 	for _, f := range viaMessage {
 		if f(message) {
