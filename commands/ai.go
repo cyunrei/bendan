@@ -181,6 +181,14 @@ func runAI(msg *tgbotapi.Message, query string, withSearch bool) bool {
 		}
 	}
 
+	var sent *tgbotapi.Message
+	if withSearch {
+		sent = ReplyText(msg, "联网搜索中…")
+		if sent == nil {
+			return true
+		}
+	}
+
 	var sources []searchSource
 	var client *genai.Client
 	if withSearch {
@@ -202,6 +210,7 @@ func runAI(msg *tgbotapi.Message, query string, withSearch bool) bool {
 			sources = src
 			userPart = ctx + "\n" + userPart
 		}
+		EditText(sent, "思考中…")
 	}
 
 	prompt := systemPrompt + userPart
@@ -209,9 +218,11 @@ func runAI(msg *tgbotapi.Message, query string, withSearch bool) bool {
 		return false
 	}
 
-	sent := ReplyText(msg, "Thinking…")
 	if sent == nil {
-		return true
+		sent = ReplyText(msg, "思考中…")
+		if sent == nil {
+			return true
+		}
 	}
 
 	streamAI(sent, prompt, sources, client)
