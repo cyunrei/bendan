@@ -19,6 +19,7 @@
 - 直接发送或回复 `是不是…`、`有没有…`、`会不会…`、`能不能…`、`…行不行`、`这么有…`，Bot 半随机地回复一个内容
 - 直接发送或回复 `//lang code` 执行代码（可多行），目前支持 Go、JavaScript，如 `//js Math.sin(45)`
 - 直接发送或回复 `/ai <问题>`，Bot 调用 AI 回答；引用一条消息后发送 `/ai <指令>`（如 `总结`、`翻译成英文`），Bot 将被引用消息与指令一起交给 AI 处理
+- 直接发送或回复 `/aiws <问题>`：Bot 先用 Gemini flash-lite 把问题提炼成最佳搜索关键词，再通过 Tavily 联网检索 5 条结果，然后交给 AI 总结并附引用编号（`[1][2]`）；回复末尾列出来源链接（需要配置 `ai_search_api_key`）。引用消息后的 `/aiws` 同 `/ai`，会把被引用消息一起带去用于关键词提炼
 - 转发 Telegram channel 消息到 Twitter、Mastodon
 
 ## 部署到 Vercel
@@ -32,6 +33,7 @@
 - `FORWARD_CONFIG`：（可选）转发功能配置，JSON 字符串，具体字段见 [部署到 Server](#部署到-Server)。无需该功能则不配置
 - `AI_API_KEY`：（可选）Google AI Studio 的 API Key，用于 `/ai` 命令。可在 https://aistudio.google.com/app/apikey 申请
 - `AI_MODEL`：（可选）调用的 Gemini 模型，默认 `gemini-pro`。如需 `gemini-1.5-flash`、`gemini-1.5-pro` 等请显式指定
+- `AI_SEARCH_API_KEY`：（可选）Tavily Search 的 API Key，用于 `/ai` 命令联网检索。配置后 Bot 会先调用 Tavily 搜索 5 条结果再交给 AI 总结，并在回复末尾附上来源链接。不配置则不启用搜索。申请地址 https://tavily.com
 
 设置完成后，访问 `https://your-domain.vercel.app/?key=<refresh_key>` 对 Webhook 初始化即可。
 
@@ -47,6 +49,7 @@
   "db_name": "bendan",
   "ai_api_key": "Google AI Studio 的 API Key",
   "ai_model": "gemini-pro",
+  "ai_search_api_key": "Tavily Search 的 API Key（可选；不配置则 /ai 不联网）",
   "forward_config": {
     "group": {
       "id": "channel 关联群组 ID，可通过 //whoami 指令查询",

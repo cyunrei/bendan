@@ -2,8 +2,11 @@ package commands
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"html"
 	"log"
+	"net/http"
 	"regexp"
 	"strings"
 	"sync"
@@ -14,9 +17,134 @@ import (
 	"google.golang.org/genai"
 )
 
-const SystemPrompt = "输出无格式的纯文本："
+const systemPrompt = "输出无格式的纯文本："
+const tavilyEndpoint = "https://api.tavily.com/search"
 
 var reAI = regexp.MustCompile(`(?mi)^/ai\b\s+([\s\S]+)`)
+var reAIWS = regexp.MustCompile(`(?mi)^/aiws\b\s+([\s\S]+)`)
+
+type searchSource struct {
+	Title string
+	URL   string
+}
+
+func tavilySearch(query string) (string, []searchSource) {
+	apiKey := Config("ai_search_api_key")
+	if apiKey == "" {
+		return "", nil
+	}
+
+	body, _ := json.Marshal(map[string]any{
+		"query":       strings.TrimSpace(query),
+		"max_results": 5,
+		"topic":       "general",
+	})
+	req, err := http.NewRequest(http.MethodPost, tavilyEndpoint, strings.NewReader(string(body)))
+	if err != nil {
+		log.Println("Tavily request build failed:", err)
+		return "", nil
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+
+	resp, err := Client.Do(req)
+	if err != nil {
+		log.Println("Tavily search failed:", err)
+		return "", nil
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		log.Printf("Tavily search returned %d", resp.StatusCode)
+		return "", nil
+	}
+
+	var data struct {
+		Results []struct {
+			Title   string `json:"title"`
+			URL     string `json:"url"`
+			Content string `json:"content"`
+		} `json:"results"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
+		log.Println("Tavily response parse failed:", err)
+		return "", nil
+	}
+	if len(data.Results) == 0 {
+		return "", nil
+	}
+
+	var sb strings.Builder
+	sb.WriteString("以下为联网搜索结果，请基于此回答用户问题，并在引用关键事实时使用 [1][2] 等编号标注来源：\n\n")
+	sources := make([]searchSource, 0, len(data.Results))
+	for i, r := range data.Results {
+		fmt.Fprintf(&sb, "[%d] %s\nURL: %s\n摘要: %s\n\n", i+1, r.Title, r.URL, r.Content)
+		sources = append(sources, searchSource{Title: r.Title, URL: r.URL})
+	}
+	return sb.String(), sources
+}
+
+func formatCitations(sources []searchSource) string {
+	if len(sources) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("\n\n来源：\n")
+	for i, s := range sources {
+		if i > 0 {
+			sb.WriteString("\n")
+		}
+		fmt.Fprintf(&sb, `[%d] <a href="%s">%s</a>`, i+1, s.URL, s.Title)
+	}
+	return sb.String()
+}
+
+func cleanReformulation(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if i := strings.IndexAny(raw, "\n"); i > 0 {
+		raw = raw[:i]
+	}
+	raw = strings.TrimSpace(raw)
+	for _, p := range []string{"- ", "* ", "• ", "· "} {
+		if after, ok := strings.CutPrefix(raw, p); ok {
+			raw = after
+			break
+		}
+	}
+	if len(raw) >= 2 {
+		first, last := raw[0], raw[len(raw)-1]
+		if (first == '"' && last == '"') || (first == '`' && last == '`') {
+			raw = raw[1 : len(raw)-1]
+		}
+	}
+	if len(raw) > 0 {
+		switch raw[len(raw)-1] {
+		case '.', ',':
+			raw = raw[:len(raw)-1]
+		}
+	}
+	return strings.TrimSpace(raw)
+}
+
+func reformulateQuery(ctx context.Context, client *genai.Client, query string) string {
+	prompt := "为以下用户提问生成最适合 Tavily 联网搜索的关键词（仅返回关键词本身，不要标点、不要任何解释或前后缀）：\n\n" + query
+	temp := float32(0)
+	resp, err := client.Models.GenerateContent(ctx,
+		"gemma-4-31b-it",
+		genai.Text(prompt),
+		&genai.GenerateContentConfig{
+			MaxOutputTokens: 40,
+			Temperature:     &temp,
+		},
+	)
+	if err != nil || resp == nil {
+		return ""
+	}
+	return cleanReformulation(resp.Text())
+}
 
 // AI 触发方式：
 //
@@ -27,11 +155,21 @@ func AI(msg *tgbotapi.Message) bool {
 	if len(matches) < 2 {
 		return false
 	}
+	return runAI(msg, matches[1], false)
+}
 
-	prompt := SystemPrompt + strings.TrimSpace(matches[1])
-	if prompt == "" {
+func AIWS(msg *tgbotapi.Message) bool {
+	matches := reAIWS.FindStringSubmatch(msg.Text)
+	if len(matches) < 2 {
 		return false
 	}
+	return runAI(msg, matches[1], true)
+}
+
+func runAI(msg *tgbotapi.Message, query string, withSearch bool) bool {
+	ctx := context.Background()
+
+	userPart := strings.TrimSpace(query)
 
 	if msg.ReplyToMessage != nil {
 		quoted := strings.TrimSpace(msg.ReplyToMessage.Text)
@@ -39,8 +177,36 @@ func AI(msg *tgbotapi.Message) bool {
 			quoted = strings.TrimSpace(msg.ReplyToMessage.Caption)
 		}
 		if quoted != "" {
-			prompt = quoted + "\n\n---\n\n" + prompt
+			userPart = quoted + "\n\n---\n\n" + userPart
 		}
+	}
+
+	var sources []searchSource
+	var client *genai.Client
+	if withSearch {
+		if apiKey := Config("ai_api_key"); apiKey != "" {
+			if c, err := genai.NewClient(ctx, &genai.ClientConfig{
+				APIKey:  apiKey,
+				Backend: genai.BackendGeminiAPI,
+			}); err == nil {
+				client = c
+			}
+		}
+		searchQuery := query
+		if client != nil {
+			if refined := reformulateQuery(ctx, client, userPart); refined != "" {
+				searchQuery = refined
+			}
+		}
+		if ctx, src := tavilySearch(searchQuery); ctx != "" {
+			sources = src
+			userPart = ctx + "\n" + userPart
+		}
+	}
+
+	prompt := systemPrompt + userPart
+	if prompt == "" {
+		return false
 	}
 
 	sent := ReplyText(msg, "Thinking…")
@@ -48,30 +214,32 @@ func AI(msg *tgbotapi.Message) bool {
 		return true
 	}
 
-	streamAI(sent, prompt)
+	streamAI(sent, prompt, sources, client)
 	return true
 }
 
-func streamAI(sent *tgbotapi.Message, prompt string) {
+func streamAI(sent *tgbotapi.Message, prompt string, sources []searchSource, client *genai.Client) {
 	ctx := context.Background()
 
-	apiKey := Config("ai_api_key")
-	if apiKey == "" {
-		EditText(sent, "AI_API_KEY 未配置")
-		return
+	if client == nil {
+		apiKey := Config("ai_api_key")
+		if apiKey == "" {
+			EditText(sent, "AI_API_KEY 未配置")
+			return
+		}
+		var err error
+		client, err = genai.NewClient(ctx, &genai.ClientConfig{
+			APIKey:  apiKey,
+			Backend: genai.BackendGeminiAPI,
+		})
+		if err != nil {
+			EditText(sent, "请求失败："+html.EscapeString(err.Error()))
+			return
+		}
 	}
 	model := Config("ai_model")
 	if model == "" {
 		model = "gemini-3.5-flash"
-	}
-
-	client, err := genai.NewClient(ctx, &genai.ClientConfig{
-		APIKey:  apiKey,
-		Backend: genai.BackendGeminiAPI,
-	})
-	if err != nil {
-		EditText(sent, "请求失败："+html.EscapeString(err.Error()))
-		return
 	}
 
 	var (
@@ -100,6 +268,8 @@ func streamAI(sent *tgbotapi.Message, prompt string) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 
+	citationFooter := formatCitations(sources)
+
 	var lastSent string
 	flush := func() {
 		mu.Lock()
@@ -117,6 +287,14 @@ func streamAI(sent *tgbotapi.Message, prompt string) {
 		select {
 		case <-doneCh:
 			flush()
+			if citationFooter != "" {
+				mu.Lock()
+				final := truncateForTelegram(buf.String())
+				mu.Unlock()
+				if final != "" {
+					EditText(sent, final+citationFooter)
+				}
+			}
 			select {
 			case err := <-streamErrCh:
 				log.Println("AI stream failed:", err)
@@ -124,9 +302,9 @@ func streamAI(sent *tgbotapi.Message, prompt string) {
 				partial := truncateForTelegram(buf.String())
 				mu.Unlock()
 				if partial == "" {
-					EditText(sent, "请求失败："+html.EscapeString(err.Error()))
+					EditText(sent, "请求失败："+err.Error())
 				} else {
-					EditText(sent, html.EscapeString(partial)+"\n\n[请求失败："+html.EscapeString(err.Error())+"]")
+					EditText(sent, partial+"\n\n[请求失败："+err.Error()+"]")
 				}
 			default:
 			}
