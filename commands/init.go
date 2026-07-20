@@ -15,7 +15,6 @@ var viaMessage = []func(*tgbotapi.Message) bool{
 	Whoami,
 	Me,
 	Eval,
-	AIWS,
 	AI,
 	Dontworry,
 	Call,

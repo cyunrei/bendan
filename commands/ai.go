@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,17 +12,22 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	. "github.com/sxyazi/bendan/utils"
 	"google.golang.org/genai"
 )
 
-const systemPrompt = "输出无格式的纯文本："
-const tavilyEndpoint = "https://api.tavily.com/search"
+const (
+	systemPrompt     = "输出无格式的纯文本："
+	tavilyEndpoint   = "https://api.tavily.com/search"
+	maxTelegramRunes = 3800
 
-var reAI = regexp.MustCompile(`(?mi)^/ai\b\s+([\s\S]+)`)
-var reAIWS = regexp.MustCompile(`(?mi)^/aiws\b\s+([\s\S]+)`)
+	reformulationModel = "gemma-4-31b-it"
+)
+
+var reAI = regexp.MustCompile(`(?mi)^/ai(ws)?\b\s+([\s\S]+)`)
 
 type searchSource struct {
 	Title string
@@ -39,7 +45,7 @@ func tavilySearch(query string) (string, []searchSource) {
 		"max_results": 5,
 		"topic":       "general",
 	})
-	req, err := http.NewRequest(http.MethodPost, tavilyEndpoint, strings.NewReader(string(body)))
+	req, err := http.NewRequest(http.MethodPost, tavilyEndpoint, bytes.NewReader(body))
 	if err != nil {
 		log.Println("Tavily request build failed:", err)
 		return "", nil
@@ -84,56 +90,11 @@ func tavilySearch(query string) (string, []searchSource) {
 	return sb.String(), sources
 }
 
-func formatCitations(sources []searchSource) string {
-	if len(sources) == 0 {
-		return ""
-	}
-	var sb strings.Builder
-	sb.WriteString("\n\n来源：\n")
-	for i, s := range sources {
-		if i > 0 {
-			sb.WriteString("\n")
-		}
-		fmt.Fprintf(&sb, `[%d] <a href="%s">%s</a>`, i+1, s.URL, s.Title)
-	}
-	return sb.String()
-}
-
-func cleanReformulation(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return ""
-	}
-	if i := strings.IndexAny(raw, "\n"); i > 0 {
-		raw = raw[:i]
-	}
-	raw = strings.TrimSpace(raw)
-	for _, p := range []string{"- ", "* ", "• ", "· "} {
-		if after, ok := strings.CutPrefix(raw, p); ok {
-			raw = after
-			break
-		}
-	}
-	if len(raw) >= 2 {
-		first, last := raw[0], raw[len(raw)-1]
-		if (first == '"' && last == '"') || (first == '`' && last == '`') {
-			raw = raw[1 : len(raw)-1]
-		}
-	}
-	if len(raw) > 0 {
-		switch raw[len(raw)-1] {
-		case '.', ',':
-			raw = raw[:len(raw)-1]
-		}
-	}
-	return strings.TrimSpace(raw)
-}
-
 func reformulateQuery(ctx context.Context, client *genai.Client, query string) string {
-	prompt := "为以下用户提问生成最适合 Tavily 联网搜索的关键词（仅返回关键词本身，不要标点、不要任何解释或前后缀）：\n\n" + query
-	temp := float32(0)
+	prompt := "为用户提问生成最适合联网搜索的关键词（仅返回关键词本身，不要标点、不要任何解释或前后缀）：\n\n" + query
+	temp := float32(0.1)
 	resp, err := client.Models.GenerateContent(ctx,
-		"gemma-4-31b-it",
+		reformulationModel,
 		genai.Text(prompt),
 		&genai.GenerateContentConfig{
 			MaxOutputTokens: 40,
@@ -149,44 +110,41 @@ func reformulateQuery(ctx context.Context, client *genai.Client, query string) s
 // AI 触发方式：
 //
 //	/ai <问题>            直接向 AI 提问
+//	/aiws <问题>          联网搜索后回答
 //	引用消息 + /ai <指令>  把被引用消息的文本/标题与指令一起发给 AI
 func AI(msg *tgbotapi.Message) bool {
-	matches := reAI.FindStringSubmatch(msg.Text)
-	if len(matches) < 2 {
+	m := reAI.FindStringSubmatch(msg.Text)
+	if len(m) < 3 {
 		return false
 	}
-	return runAI(msg, matches[1], false)
-}
-
-func AIWS(msg *tgbotapi.Message) bool {
-	matches := reAIWS.FindStringSubmatch(msg.Text)
-	if len(matches) < 2 {
-		return false
-	}
-	return runAI(msg, matches[1], true)
+	return runAI(msg, m[2], m[1] == "ws")
 }
 
 func runAI(msg *tgbotapi.Message, query string, withSearch bool) bool {
 	ctx := context.Background()
 
-	userPart := strings.TrimSpace(query)
+	query = strings.TrimSpace(query)
+	userQuery := query
 
+	var quoted string
 	if msg.ReplyToMessage != nil {
-		quoted := strings.TrimSpace(msg.ReplyToMessage.Text)
+		quoted = strings.TrimSpace(msg.ReplyToMessage.Text)
 		if quoted == "" {
 			quoted = strings.TrimSpace(msg.ReplyToMessage.Caption)
 		}
 		if quoted != "" {
-			userPart = quoted + "\n\n---\n\n" + userPart
+			query = "引用信息：\n" + quoted + "\n对话提问：\n" + userQuery
 		}
 	}
 
-	var sent *tgbotapi.Message
+	pending := "思考中…"
 	if withSearch {
-		sent = ReplyText(msg, "联网搜索中…")
-		if sent == nil {
-			return true
-		}
+		pending = "联网搜索中…"
+	}
+
+	sent := ReplyText(msg, pending)
+	if sent == nil {
+		return true
 	}
 
 	var sources []searchSource
@@ -200,33 +158,37 @@ func runAI(msg *tgbotapi.Message, query string, withSearch bool) bool {
 				client = c
 			}
 		}
-		searchQuery := query
+		searchInput := userQuery
+		if quoted != "" {
+			searchInput = userQuery + "\n\n引用消息：\n" + quoted
+		}
+		searchQuery := searchInput
 		if client != nil {
-			if refined := reformulateQuery(ctx, client, userPart); refined != "" {
+			if refined := reformulateQuery(ctx, client, searchInput); refined != "" {
 				searchQuery = refined
 			}
 		}
-		if ctx, src := tavilySearch(searchQuery); ctx != "" {
+		if snippet, src := tavilySearch(searchQuery); snippet != "" {
 			sources = src
-			userPart = ctx + "\n" + userPart
+			query = snippet + "\n" + query
 		}
 		EditText(sent, "思考中…")
 	}
 
-	prompt := systemPrompt + userPart
+	prompt := systemPrompt + query
 	if prompt == "" {
 		return false
 	}
 
-	if sent == nil {
-		sent = ReplyText(msg, "思考中…")
-		if sent == nil {
-			return true
-		}
-	}
-
 	streamAI(sent, prompt, sources, client)
 	return true
+}
+
+func truncateForStream(s string) string {
+	if utf8.RuneCountInString(s) <= maxTelegramRunes {
+		return s
+	}
+	return TruncateUTF8(s, maxTelegramRunes) + "…"
 }
 
 func streamAI(sent *tgbotapi.Message, prompt string, sources []searchSource, client *genai.Client) {
@@ -254,17 +216,16 @@ func streamAI(sent *tgbotapi.Message, prompt string, sources []searchSource, cli
 	}
 
 	var (
-		mu          sync.Mutex
-		buf         strings.Builder
-		streamErrCh = make(chan error, 1)
-		doneCh      = make(chan struct{})
+		mu       sync.Mutex
+		buf      strings.Builder
+		streamCh = make(chan error, 1)
 	)
 
 	go func() {
-		defer close(doneCh)
+		defer close(streamCh)
 		for result, err := range client.Models.GenerateContentStream(ctx, model, genai.Text(prompt), nil) {
 			if err != nil {
-				streamErrCh <- err
+				streamCh <- err
 				return
 			}
 			if result == nil {
@@ -284,8 +245,9 @@ func streamAI(sent *tgbotapi.Message, prompt string, sources []searchSource, cli
 	var lastSent string
 	flush := func() {
 		mu.Lock()
-		text := truncateForTelegram(buf.String())
+		text := buf.String()
 		mu.Unlock()
+		text = truncateForStream(text)
 		if text == "" || text == lastSent {
 			return
 		}
@@ -296,28 +258,22 @@ func streamAI(sent *tgbotapi.Message, prompt string, sources []searchSource, cli
 
 	for {
 		select {
-		case <-doneCh:
+		case err := <-streamCh:
 			flush()
-			if citationFooter != "" {
-				mu.Lock()
-				final := truncateForTelegram(buf.String())
-				mu.Unlock()
-				if final != "" {
-					EditText(sent, final+citationFooter)
-				}
+			mu.Lock()
+			final := buf.String()
+			mu.Unlock()
+			final = truncateForStream(final)
+			if citationFooter != "" && final != "" {
+				EditText(sent, final+citationFooter)
 			}
-			select {
-			case err := <-streamErrCh:
+			if err != nil {
 				log.Println("AI stream failed:", err)
-				mu.Lock()
-				partial := truncateForTelegram(buf.String())
-				mu.Unlock()
-				if partial == "" {
+				if final == "" {
 					EditText(sent, "请求失败："+err.Error())
 				} else {
-					EditText(sent, partial+"\n\n[请求失败："+err.Error()+"]")
+					EditText(sent, final+"\n\n[请求失败："+err.Error()+"]")
 				}
-			default:
 			}
 			return
 		case <-ticker.C:
@@ -326,12 +282,28 @@ func streamAI(sent *tgbotapi.Message, prompt string, sources []searchSource, cli
 	}
 }
 
-// truncateForTelegram 按 rune 计数裁短，避免切断多字节字符（中文/emoji）。
-func truncateForTelegram(s string) string {
-	const max = 3800
-	runes := []rune(s)
-	if len(runes) <= max {
-		return s
+func formatCitations(sources []searchSource) string {
+	if len(sources) == 0 {
+		return ""
 	}
-	return string(runes[:max]) + "…"
+	var sb strings.Builder
+	sb.WriteString("\n\n来源：\n")
+	for i, s := range sources {
+		if i > 0 {
+			sb.WriteString("\n")
+		}
+		fmt.Fprintf(&sb, `[%d] <a href="%s">%s</a>`, i+1, s.URL, s.Title)
+	}
+	return sb.String()
+}
+
+func cleanReformulation(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) >= 2 {
+		first, last := s[0], s[len(s)-1]
+		if (first == '"' && last == '"') || (first == '`' && last == '`') {
+			s = s[1 : len(s)-1]
+		}
+	}
+	return strings.TrimSpace(strings.TrimRight(s, ".,"))
 }

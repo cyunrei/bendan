@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 )
@@ -208,15 +209,11 @@ func RandString(n int) string {
 	return string(b)
 }
 
+// TruncateUTF8 截取 s 中最多 max 个 rune（按 UTF-8 字符计），不做 ellipsis 处理。
 func TruncateUTF8(s string, max int) string {
-	if len(s) <= max {
+	if utf8.RuneCountInString(s) <= max {
 		return s
 	}
-
-	for i := range s {
-		if i > max {
-			return s[:i]
-		}
-	}
-	return s
+	runes := []rune(s)
+	return string(runes[:max])
 }
