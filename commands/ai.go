@@ -17,31 +17,178 @@ import (
 	"unicode/utf8"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	"github.com/sxyazi/bendan/ai"
+	"github.com/sxyazi/bendan/db"
 	. "github.com/sxyazi/bendan/utils"
-	"google.golang.org/genai"
 )
 
 const (
 	systemPrompt     = "严格使用无格式的纯文本输出。禁止使用 Markdown、加粗、斜体、标题、列表、代码块、引用、链接、表情符号等任何格式标记，只能输出连续的自然语言文本："
 	tavilyEndpoint   = "https://api.tavily.com/search"
 	maxTelegramRunes = 3800
-
-	visionModel = "gemma-4-31b-it"
 )
 
-func systemInstruction() *genai.Content {
-	return genai.NewContentFromParts([]*genai.Part{genai.NewPartFromText(systemPrompt)}, "")
-}
-
 var reAI = regexp.MustCompile(`(?mi)^/ai(ws)?(?:@\w+)?(?:\s+([\s\S]+)|$)`)
-
-func isMultimodalModel(model string) bool {
-	return strings.HasPrefix(strings.ToLower(model), "gemini-")
-}
 
 type searchSource struct {
 	Title string
 	URL   string
+}
+
+// aiEntry 表示一个已配置的 provider。
+type aiEntry struct {
+	name        string
+	provider    ai.Provider // nil 表示未配置
+	err         error       // 未配置原因
+	model       string
+	visionModel string
+}
+
+// aiRegistry 保存所有已配置的 provider，order 的第一个为默认。
+type aiRegistry struct {
+	order   []string
+	entries map[string]*aiEntry
+}
+
+var (
+	aiRegistryOnce sync.Once
+	aiRegistryInst *aiRegistry
+)
+
+// aiProviders 返回已配置的 provider 名称列表，第一个为默认。
+func aiProviders() []string {
+	raw := Config("ai_providers")
+	if strings.TrimSpace(raw) == "" {
+		raw = Config("ai_provider")
+	}
+	if strings.TrimSpace(raw) == "" {
+		raw = ai.ProviderGoogle
+	}
+
+	var names []string
+	seen := make(map[string]struct{})
+	for _, field := range strings.FieldsFunc(raw, func(r rune) bool {
+		// 兼容逗号、分号、空白分隔，以及 .config 中写成 JSON 数组的形式。
+		return r == ',' || r == ';' || r == ' ' || r == '\t' || r == '\n' || r == '\r' ||
+			r == '[' || r == ']' || r == '"'
+	}) {
+		name := ai.Normalize(field)
+		if name == "" {
+			continue
+		}
+		if _, ok := seen[name]; ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		names = append(names, name)
+	}
+
+	if len(names) == 0 {
+		names = []string{ai.ProviderGoogle}
+	}
+	return names
+}
+
+// aiConfig 读取 provider 级别的配置：ai_<name>_<key>。
+// 旧的 ai_<key>（ai_api_key / ai_model / ai_vision_model）只对 google 生效，
+// 避免把 Google 的 key 误当成其他 provider 的。
+func aiConfig(name, key string) string {
+	if v := Config("ai_" + name + "_" + key); v != "" {
+		return v
+	}
+	if ai.IsGoogle(name) {
+		return Config("ai_" + key)
+	}
+	return ""
+}
+
+func loadAIRegistry() *aiRegistry {
+	aiRegistryOnce.Do(func() {
+		reg := &aiRegistry{entries: make(map[string]*aiEntry)}
+
+		for _, name := range aiProviders() {
+			entry := &aiEntry{name: name}
+
+			entry.model = aiConfig(name, "model")
+			if entry.model == "" {
+				entry.model = ai.DefaultModel(name)
+			}
+			entry.visionModel = aiConfig(name, "vision_model")
+			if entry.visionModel == "" {
+				entry.visionModel = ai.DefaultVisionModel(name)
+			}
+
+			apiKey := aiConfig(name, "api_key")
+			if apiKey == "" {
+				entry.err = fmt.Errorf("AI_%s_API_KEY 未配置", strings.ToUpper(name))
+			} else if p, err := ai.New(ai.Options{
+				Name:    name,
+				APIKey:  apiKey,
+				BaseURL: aiConfig(name, "base_url"),
+			}); err != nil {
+				entry.err = err
+				log.Println("AI provider", name, "initialization failed:", err)
+			} else {
+				entry.provider = p
+			}
+
+			reg.order = append(reg.order, name)
+			reg.entries[name] = entry
+		}
+
+		aiRegistryInst = reg
+	})
+
+	return aiRegistryInst
+}
+
+func (r *aiRegistry) names() []string {
+	return append([]string(nil), r.order...)
+}
+
+func (r *aiRegistry) get(name string) (*aiEntry, bool) {
+	entry, ok := r.entries[ai.Normalize(name)]
+	return entry, ok
+}
+
+// resolve 返回该用户应使用的 provider：优先用户偏好（MongoDB），否则默认（列表第一个）。
+func (r *aiRegistry) resolve(userID int64) *aiEntry {
+	if userID != 0 {
+		if u, err := db.GetAIUser(userID); err != nil {
+			log.Println("Failed to read AI user preference:", err)
+		} else if u != nil && strings.TrimSpace(u.Provider) != "" {
+			if entry, ok := r.get(u.Provider); ok {
+				return entry
+			}
+			log.Printf("AI provider %q of user %d is not configured, falling back to default", u.Provider, userID)
+		}
+	}
+
+	if len(r.order) == 0 {
+		return &aiEntry{name: ai.ProviderGoogle, err: errors.New("AI_PROVIDERS 未配置")}
+	}
+	return r.entries[r.order[0]]
+}
+
+// check 返回该 provider 不可用时的原因，可用时返回 nil。
+func (e *aiEntry) check() error {
+	if e.provider == nil {
+		if e.err != nil {
+			return e.err
+		}
+		return fmt.Errorf("provider %s 未配置", e.name)
+	}
+	if e.model == "" {
+		return fmt.Errorf("AI_%s_MODEL 未配置", strings.ToUpper(e.name))
+	}
+	return nil
+}
+
+func aiUserID(msg *tgbotapi.Message) int64 {
+	if msg == nil || msg.From == nil {
+		return 0
+	}
+	return msg.From.ID
 }
 
 func tavilySearch(query string) (string, []searchSource) {
@@ -100,22 +247,22 @@ func tavilySearch(query string) (string, []searchSource) {
 	return sb.String(), sources
 }
 
-func reformulateQuery(ctx context.Context, client *genai.Client, model, query string) string {
+func reformulateQuery(ctx context.Context, entry *aiEntry, query string) string {
 	prompt := "为用户提问生成最适合联网搜索的关键词（仅返回关键词本身，不要标点、不要任何解释或前后缀）：\n\n" + query
-	temp := float32(0.1)
-	resp, err := client.Models.GenerateContent(ctx,
-		model,
-		genai.Text(prompt),
-		&genai.GenerateContentConfig{
-			SystemInstruction: systemInstruction(),
-			MaxOutputTokens:   40,
-			Temperature:       &temp,
-		},
-	)
-	if err != nil || resp == nil {
+	temp := 0.1
+	text, err := entry.provider.Generate(ctx, ai.Request{
+		Model:       entry.model,
+		System:      systemPrompt,
+		Prompt:      prompt,
+		MaxTokens:   40,
+		Temperature: &temp,
+	})
+	if err != nil {
+		log.Println("Query reformulation failed:", err)
 		return ""
 	}
-	s := strings.TrimSpace(resp.Text())
+
+	s := strings.TrimSpace(text)
 	if len(s) >= 2 {
 		first, last := s[0], s[len(s)-1]
 		if (first == '"' && last == '"') || (first == '`' && last == '`') {
@@ -174,12 +321,7 @@ func downloadImage(fileID string) ([]byte, string, error) {
 	return data, mimeType, nil
 }
 
-func analyzeImage(ctx context.Context, client *genai.Client, imgData []byte, mimeType string, userQuery string) (string, error) {
-	model := Config("ai_vision_model")
-	if model == "" {
-		model = visionModel
-	}
-
+func analyzeImage(ctx context.Context, entry *aiEntry, imgData []byte, mimeType string, userQuery string) (string, error) {
 	var prompt string
 	if userQuery != "" {
 		prompt = fmt.Sprintf("请详细观察并分析这张图片的内容。结合用户的问题提取并描述所有相关的细节、文字、视觉特征与场景背景：\n用户提问：%s\n\n请输出客观、详尽、准确的图片分析结果：", userQuery)
@@ -187,24 +329,20 @@ func analyzeImage(ctx context.Context, client *genai.Client, imgData []byte, mim
 		prompt = "请详细观察并分析这张图片的内容，包括画面主体、场景环境、可见文字与细节特征，输出客观、详尽、准确的图片分析结果："
 	}
 
-	contents := []*genai.Content{
-		genai.NewContentFromParts([]*genai.Part{
-			genai.NewPartFromBytes(imgData, mimeType),
-			genai.NewPartFromText(prompt),
-		}, ""),
-	}
-
-	config := &genai.GenerateContentConfig{
-		SystemInstruction: systemInstruction(),
-	}
-	resp, err := client.Models.GenerateContent(ctx, model, contents, config)
+	text, err := entry.provider.Generate(ctx, ai.Request{
+		Model:     entry.visionModel,
+		System:    systemPrompt,
+		Prompt:    prompt,
+		Image:     imgData,
+		ImageMIME: mimeType,
+	})
 	if err != nil {
 		return "", err
 	}
-	if resp == nil {
+	if text == "" {
 		return "", errors.New("empty response from vision model")
 	}
-	return strings.TrimSpace(resp.Text()), nil
+	return text, nil
 }
 
 // AI 触发方式：
@@ -273,27 +411,15 @@ func runAI(msg *tgbotapi.Message, query string, withSearch bool) bool {
 		return true
 	}
 
-	var client *genai.Client
-	if hasImg || withSearch {
-		apiKey := Config("ai_api_key")
-		if apiKey == "" {
-			EditText(sent, "AI_API_KEY 未配置")
-			return true
-		}
-		c, err := genai.NewClient(ctx, &genai.ClientConfig{
-			APIKey:  apiKey,
-			Backend: genai.BackendGeminiAPI,
-		})
-		if err != nil {
-			EditText(sent, "请求失败："+html.EscapeString(err.Error()))
-			return true
-		}
-		client = c
+	entry := loadAIRegistry().resolve(aiUserID(msg))
+	if err := entry.check(); err != nil {
+		EditText(sent, html.EscapeString(err.Error()))
+		return true
 	}
 
 	var imgData []byte
 	var mimeType string
-	if hasImg && client != nil {
+	if hasImg {
 		fileID, m := extractImage(msg)
 		if fileID != "" {
 			data, detectedMime, err := downloadImage(fileID)
@@ -309,15 +435,15 @@ func runAI(msg *tgbotapi.Message, query string, withSearch bool) bool {
 		}
 	}
 
-	mainModel := Config("ai_model")
-	if mainModel == "" {
-		mainModel = "gemini-3.5-flash"
+	inlineVision := entry.provider.SupportsImage(entry.model)
+	if hasImg && !inlineVision && entry.visionModel == "" {
+		// 没有独立的 vision 模型时，直接把图片交给主模型（best-effort）。
+		inlineVision = true
 	}
-	inlineVision := isMultimodalModel(mainModel)
 
 	var imageAnalysis string
-	if hasImg && !inlineVision && client != nil && len(imgData) > 0 {
-		analysis, err := analyzeImage(ctx, client, imgData, mimeType, userQuery)
+	if hasImg && !inlineVision && len(imgData) > 0 {
+		analysis, err := analyzeImage(ctx, entry, imgData, mimeType, userQuery)
 		if err != nil {
 			log.Println("Image analysis failed:", err)
 		} else if analysis != "" {
@@ -332,10 +458,8 @@ func runAI(msg *tgbotapi.Message, query string, withSearch bool) bool {
 		if quoted != "" {
 			searchInput = searchInput + "\n\n引用消息：\n" + quoted
 		}
-		if client != nil {
-			if refined := reformulateQuery(ctx, client, mainModel, searchInput); refined != "" {
-				searchInput = refined
-			}
+		if refined := reformulateQuery(ctx, entry, searchInput); refined != "" {
+			searchInput = refined
 		}
 		if snippet, src := tavilySearch(searchInput); snippet != "" {
 			sources = src
@@ -362,7 +486,13 @@ func runAI(msg *tgbotapi.Message, query string, withSearch bool) bool {
 		passMime = mimeType
 	}
 
-	streamAI(sent, query, sources, client, passImg, passMime)
+	streamAI(sent, entry, ai.Request{
+		Model:     entry.model,
+		System:    systemPrompt,
+		Prompt:    query,
+		Image:     passImg,
+		ImageMIME: passMime,
+	}, sources)
 	return true
 }
 
@@ -373,41 +503,8 @@ func truncateForStream(s string) string {
 	return TruncateUTF8(s, maxTelegramRunes) + "…"
 }
 
-func streamAI(sent *tgbotapi.Message, prompt string, sources []searchSource, client *genai.Client, imgData []byte, mimeType string) {
+func streamAI(sent *tgbotapi.Message, entry *aiEntry, req ai.Request, sources []searchSource) {
 	ctx := context.Background()
-
-	if client == nil {
-		apiKey := Config("ai_api_key")
-		if apiKey == "" {
-			EditText(sent, "AI_API_KEY 未配置")
-			return
-		}
-		var err error
-		client, err = genai.NewClient(ctx, &genai.ClientConfig{
-			APIKey:  apiKey,
-			Backend: genai.BackendGeminiAPI,
-		})
-		if err != nil {
-			EditText(sent, "请求失败："+html.EscapeString(err.Error()))
-			return
-		}
-	}
-	model := Config("ai_model")
-	if model == "" {
-		model = "gemini-3.5-flash"
-	}
-
-	var contents []*genai.Content
-	if len(imgData) > 0 {
-		contents = []*genai.Content{
-			genai.NewContentFromParts([]*genai.Part{
-				genai.NewPartFromBytes(imgData, mimeType),
-				genai.NewPartFromText(prompt),
-			}, ""),
-		}
-	} else {
-		contents = genai.Text(prompt)
-	}
 
 	var (
 		mu       sync.Mutex
@@ -415,23 +512,13 @@ func streamAI(sent *tgbotapi.Message, prompt string, sources []searchSource, cli
 		streamCh = make(chan error, 1)
 	)
 
-	config := &genai.GenerateContentConfig{
-		SystemInstruction: systemInstruction(),
-	}
 	go func() {
 		defer close(streamCh)
-		for result, err := range client.Models.GenerateContentStream(ctx, model, contents, config) {
-			if err != nil {
-				streamCh <- err
-				return
-			}
-			if result == nil {
-				continue
-			}
+		streamCh <- entry.provider.Stream(ctx, req, func(delta string) {
 			mu.Lock()
-			buf.WriteString(result.Text())
+			buf.WriteString(delta)
 			mu.Unlock()
-		}
+		})
 	}()
 
 	ticker := time.NewTicker(time.Second)
@@ -461,15 +548,16 @@ func streamAI(sent *tgbotapi.Message, prompt string, sources []searchSource, cli
 			final := buf.String()
 			mu.Unlock()
 			final = truncateForStream(final)
+			escaped := html.EscapeString(final)
 			if citationFooter != "" && final != "" {
-				EditText(sent, final+citationFooter)
+				EditText(sent, escaped+citationFooter)
 			}
 			if err != nil {
 				log.Println("AI stream failed:", err)
 				if final == "" {
-					EditText(sent, "请求失败："+err.Error())
+					EditText(sent, "请求失败："+html.EscapeString(err.Error()))
 				} else {
-					EditText(sent, final+"\n\n[请求失败："+err.Error()+"]")
+					EditText(sent, escaped+"\n\n[请求失败："+html.EscapeString(err.Error())+"]")
 				}
 			}
 			return

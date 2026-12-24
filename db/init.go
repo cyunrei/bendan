@@ -62,4 +62,13 @@ func Indexes() {
 			Options: options.Index().SetUnique(true),
 		},
 	})
+
+	// Indexes for ai_users
+	Db().Collection(aiUsersCollection).Indexes().DropAll(ctx)
+	Db().Collection(aiUsersCollection).Indexes().CreateMany(ctx, []mongo.IndexModel{
+		{
+			Keys:    bson.D{{"userId", 1}},
+			Options: options.Index().SetUnique(true),
+		},
+	})
 }
