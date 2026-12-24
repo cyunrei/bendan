@@ -6,9 +6,9 @@ import (
 	"time"
 
 	"github.com/sxyazi/bendan/types"
-	"go.mongodb.org/mongo-driver/bson"
-	"go.mongodb.org/mongo-driver/mongo"
-	"go.mongodb.org/mongo-driver/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 const aiUsersCollection = "ai_users"
@@ -45,7 +45,7 @@ func SetAIUserProvider(userID int64, provider string) error {
 	_, err := d.Collection(aiUsersCollection).UpdateOne(ctx,
 		bson.M{"userId": userID},
 		bson.M{"$set": bson.M{"provider": provider, "updatedAt": time.Now()}},
-		options.Update().SetUpsert(true),
+		options.UpdateOne().SetUpsert(true),
 	)
 	if err != nil {
 		log.Println("SetAIUserProvider error:", err)
