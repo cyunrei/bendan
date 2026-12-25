@@ -29,6 +29,12 @@
 
 - `BOT_TOKEN`：Telegram Bot 的 Token
 - `REFRESH_KEY`：用于第一次触发 Webhook 配置的密钥
+- `WEBHOOK_SECRET`：（推荐）Webhook 的 secret token。配置后注册 webhook 时会带上它，`/hook` 会校验 `X-Telegram-Bot-Api-Secret-Token`，不匹配的请求返回 401；不配置则不做鉴权
+- `WEBHOOK_URL`：（推荐）部署对外访问的基地址，如 `https://your-domain.vercel.app`。不配置时依次回退 `VERCEL_PROJECT_PRODUCTION_URL`、`VERCEL_URL`（后者每次部署都会变，容易把线上 webhook 弄断）
+- `QSTASH_TOKEN`：（推荐）Upstash QStash 的 token。配置后 `/hook` 只做鉴权与入队并立刻返回 200，update 由 QStash 投递到 `/work` 异步处理；不配置则退回同步处理
+- `QSTASH_CURRENT_SIGNING_KEY` / `QSTASH_NEXT_SIGNING_KEY`：（配置 `QSTASH_TOKEN` 时必填）QStash 的签名密钥，`/work` 用它们校验 `Upstash-Signature`。两者都必须配置，缺任意一个 `/work` 都会返回 503
+- `WORK_MAX_SECONDS`：（可选）`/work` 处理单个 update 的时间预算，默认 240 秒。需小于函数的 maxDuration，留出收尾时间
+- `QSTASH_TIMEOUT`：（可选）QStash 等待 `/work` 响应的超时，默认 `300s`。需不小于函数的 maxDuration，否则 QStash 会在 `/work` 还在运行时提前放弃并重试
 - `DB_URI`：（可选）MongoDB 的连接 URI。用于置顶、转发功能，以及 `/aicfg` 保存各用户的 AI provider 偏好，不需要这些功能则不配置
 - `DB_NAME`：（可选）MongoDB 的数据库名称。同上，可不配置
 - `FORWARD_CONFIG`：（可选）转发功能配置，JSON 字符串，具体字段见 [部署到 Server](#部署到-Server)。无需该功能则不配置
@@ -43,6 +49,23 @@
 除 `google`（Gemini）外，其余 provider 一律按 OpenAI 兼容协议（`/chat/completions`）接入，因此 DeepSeek、Moonshot、OpenRouter、one-api、小米等只要提供 base URL 与 API Key 即可，无需改代码。
 
 设置完成后，访问 `https://your-domain.vercel.app/?key=<refresh_key>` 对 Webhook 初始化即可。
+
+### Webhook 与异步处理
+
+Telegram 只等待约 60 秒，超时或非 2xx 都会重投同一个 update；而 Vercel 的 Go runtime 在响应返回后会冻结实例，后台 goroutine 无法存活，也没有 `waitUntil` 或流式响应可用。因此耗时处理（尤其是 `/ai`、`/aiws`）不能放在 webhook 请求里同步完成。
+
+配置 `QSTASH_TOKEN` 后，请求链路变为：
+
+1. `/hook`：校验 `WEBHOOK_SECRET` → 把原始 update 投递给 QStash（`Upstash-Deduplication-Id: tg-<update_id>`）→ 立刻返回 200；投递失败返回 500，让 Telegram 重投。
+2. QStash 负责去重、重试与超时控制，把 update 投到 `/work`。
+3. `/work`：校验 `Upstash-Signature` → 用 MongoDB 的 `update_id` 唯一索引抢占处理权（已处理过则直接返回 200）→ 执行命令 → 返回 200。
+
+注意事项：
+
+- **函数时长**：在 Dashboard → Settings → Functions（启用 Fluid Compute 时在 Advanced Settings）调高 **Default Max Duration**，并保持 `WORK_MAX_SECONDS` < maxDuration ≤ `QSTASH_TIMEOUT`。`vercel.json` 使用 `builds` 时无法再通过 `functions` 单独配置 `maxDuration`（两者互斥）。可用 `vercel inspect <部署 URL> --json` 查看每个函数实际的 `timeout`。
+- **去重记录**：`updates` 集合保存 `(update_id, 创建时间)`，唯一索引 + 48 小时 TTL，在访问 `/?key=<refresh_key>` 时随其他索引一起创建。未配置 `DB_URI` 时去重失效（放行并打日志）。
+- **超时收尾**：`/work` 超出 `WORK_MAX_SECONDS` 时，AI 回复会刷出已生成的内容并标注“已超时截断”，而不是把消息停在“思考中…”。函数被平台强制回收时，该 update 仍会丢失（第一版未做 processing 态回收）。
+- **用量**：QStash 免费档每天 1000 条消息（重试也计数），超出后 `/hook` 会返回 500 并依赖 Telegram 重投。
 
 ## 部署到 Server
 

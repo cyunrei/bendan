@@ -71,4 +71,17 @@ func Indexes() {
 			Options: options.Index().SetUnique(true),
 		},
 	})
+
+	// Indexes for updates
+	Db().Collection(updatesCollection).Indexes().DropAll(ctx)
+	Db().Collection(updatesCollection).Indexes().CreateMany(ctx, []mongo.IndexModel{
+		{
+			Keys:    bson.D{{Key: "updateId", Value: 1}},
+			Options: options.Index().SetUnique(true),
+		},
+		{
+			Keys:    bson.D{{Key: "createdAt", Value: 1}},
+			Options: options.Index().SetExpireAfterSeconds(updateTTLSeconds),
+		},
+	})
 }

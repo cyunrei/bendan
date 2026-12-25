@@ -10,6 +10,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/sashabaranov/go-openai v1.44.0
 	github.com/sxyazi/go-collection v0.0.3
+	github.com/upstash/qstash-go v1.0.0
 	go.mongodb.org/mongo-driver/v2 v2.11.0
 	google.golang.org/genai v1.63.0
 )
@@ -18,6 +19,7 @@ require (
 	cloud.google.com/go v0.116.0 // indirect
 	cloud.google.com/go/auth v0.9.3 // indirect
 	cloud.google.com/go/compute/metadata v0.5.0 // indirect
+	github.com/golang-jwt/jwt/v5 v5.2.1 // indirect
 	github.com/golang/groupcache v0.0.0-20210331224755-41bb18bfe9da // indirect
 	github.com/google/go-cmp v0.7.0 // indirect
 	github.com/google/s2a-go v0.1.8 // indirect

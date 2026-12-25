@@ -10,12 +10,16 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 )
+
+// MaxUpdateBody 是允许的 update 请求体上限，与 QStash 免费档单条消息上限一致。
+const MaxUpdateBody = 1 << 20
 
 func Value[T any](first T, _ ...any) T {
 	return first
@@ -41,6 +45,47 @@ func SenderName(msg *tgbotapi.Message) string {
 
 func Serverless() bool {
 	return os.Getenv("VERCEL") == "1"
+}
+
+// BaseURL 返回部署对外可访问的基地址（不含末尾斜杠），未配置时返回空字符串。
+//
+// 优先使用显式配置的 webhook_url，其次是 Vercel 提供的稳定生产域名，
+// 最后才回退到 VERCEL_URL —— 它每次部署都会变，用它注册 webhook 容易把线上 webhook 弄断。
+func BaseURL() string {
+	raw := strings.TrimSpace(Config("webhook_url"))
+	if raw == "" {
+		raw = strings.TrimSpace(os.Getenv("VERCEL_PROJECT_PRODUCTION_URL"))
+	}
+	if raw == "" {
+		raw = strings.TrimSpace(os.Getenv("VERCEL_URL"))
+	}
+
+	raw = strings.TrimSuffix(raw, "/")
+	if raw == "" {
+		return ""
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	return raw
+}
+
+// WorkMax 返回异步处理单个 update 的时间预算。
+// 它必须小于函数的 maxDuration，留出收尾时间，避免处理到一半被平台杀掉。
+func WorkMax() time.Duration {
+	if n, err := strconv.Atoi(strings.TrimSpace(Config("work_max_seconds"))); err == nil && n > 0 {
+		return time.Duration(n) * time.Second
+	}
+	return 240 * time.Second
+}
+
+// QStashTimeout 返回 QStash 等待 worker 响应的超时（Upstash-Timeout）。
+// 它需要不小于 worker 的 maxDuration，否则 QStash 会在 worker 还在跑时提前放弃并重试。
+func QStashTimeout() string {
+	if v := strings.TrimSpace(Config("qstash_timeout")); v != "" {
+		return v
+	}
+	return "300s"
 }
 
 func Config(name string) (s string) {

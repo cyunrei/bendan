@@ -8,6 +8,10 @@
     {
       "src": "vercel/hook.go",
       "use": "@vercel/go"
+    },
+    {
+      "src": "vercel/work.go",
+      "use": "@vercel/go"
     }
   ],
   "rewrites": [
@@ -18,6 +22,10 @@
     {
       "source": "/hook/(.*)",
       "destination": "vercel/hook.go"
+    },
+    {
+      "source": "/work",
+      "destination": "vercel/work.go"
     }
   ]
 }

@@ -350,7 +350,7 @@ func analyzeImage(ctx context.Context, entry *aiEntry, imgData []byte, mimeType 
 //	/ai <问题>            直接向 AI 提问（支持带图片或引用图片）
 //	/aiws <问题>          联网搜索后回答（支持带图片或引用图片）
 //	引用消息 + /ai <指令>  把被引用消息的文本/图片与指令一起发给 AI
-func AI(msg *tgbotapi.Message) bool {
+func AI(ctx context.Context, msg *tgbotapi.Message) bool {
 	text := msg.Text
 	if text == "" {
 		text = msg.Caption
@@ -367,12 +367,10 @@ func AI(msg *tgbotapi.Message) bool {
 		}
 	}
 
-	return runAI(msg, query, m[1] == "ws")
+	return runAI(ctx, msg, query, m[1] == "ws")
 }
 
-func runAI(msg *tgbotapi.Message, query string, withSearch bool) bool {
-	ctx := context.Background()
-
+func runAI(ctx context.Context, msg *tgbotapi.Message, query string, withSearch bool) bool {
 	query = strings.TrimSpace(query)
 	hasImg := hasImage(msg)
 	if query == "" {
@@ -486,7 +484,7 @@ func runAI(msg *tgbotapi.Message, query string, withSearch bool) bool {
 		passMime = mimeType
 	}
 
-	streamAI(sent, entry, ai.Request{
+	streamAI(ctx, sent, entry, ai.Request{
 		Model:     entry.model,
 		System:    systemPrompt,
 		Prompt:    query,
@@ -503,9 +501,7 @@ func truncateForStream(s string) string {
 	return TruncateUTF8(s, maxTelegramRunes) + "…"
 }
 
-func streamAI(sent *tgbotapi.Message, entry *aiEntry, req ai.Request, sources []searchSource) {
-	ctx := context.Background()
-
+func streamAI(ctx context.Context, sent *tgbotapi.Message, entry *aiEntry, req ai.Request, sources []searchSource) {
 	var (
 		mu       sync.Mutex
 		buf      strings.Builder
@@ -559,6 +555,19 @@ func streamAI(sent *tgbotapi.Message, entry *aiEntry, req ai.Request, sources []
 				} else {
 					EditText(sent, escaped+"\n\n[请求失败："+html.EscapeString(err.Error())+"]")
 				}
+			}
+			return
+		case <-ctx.Done():
+			// 超出时间预算（如 serverless 即将回收实例）：把已生成的内容发出去并标注截断，
+			// 避免消息永远停在“思考中…”。
+			flush()
+			mu.Lock()
+			final := truncateForStream(buf.String())
+			mu.Unlock()
+			if final == "" {
+				EditText(sent, "请求超时，未能完成生成")
+			} else {
+				EditText(sent, html.EscapeString(final)+citationFooter+"\n\n[已超时截断]")
 			}
 			return
 		case <-ticker.C:

@@ -3,7 +3,6 @@ package boot
 import (
 	"fmt"
 	"net/http"
-	"os"
 	"time"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
@@ -12,11 +11,10 @@ import (
 )
 
 func ServePool() {
-	bot := CreateBot()
+	bot := commands.EnsureBot()
 	u := tgbotapi.NewUpdate(0)
 	u.Timeout = 60
 
-	commands.Bot = bot
 	bot.Request(&tgbotapi.DeleteWebhookConfig{})
 	for update := range bot.GetUpdatesChan(u) {
 		commands.Handle(&update)
@@ -24,9 +22,19 @@ func ServePool() {
 }
 
 func ServeHook(w http.ResponseWriter, _ *http.Request) {
-	bot := CreateBot()
-	wh, _ := tgbotapi.NewWebhook(fmt.Sprintf("https://%s/hook/", os.Getenv("VERCEL_URL")))
-	if _, err := bot.Request(wh); err != nil {
+	bot := commands.EnsureBot()
+
+	base := BaseURL()
+	if base == "" {
+		fmt.Fprint(w, "WEBHOOK_URL / VERCEL_URL 未配置")
+		return
+	}
+
+	// tgbotapi v5.5.1 的 WebhookConfig 不支持 secret_token，这里直接调用 API。
+	params := tgbotapi.Params{}
+	params.AddNonEmpty("url", base+"/hook/")
+	params.AddNonEmpty("secret_token", Config("webhook_secret"))
+	if _, err := bot.MakeRequest("setWebhook", params); err != nil {
 		fmt.Fprint(w, err.Error())
 		return
 	}
@@ -42,5 +50,11 @@ func ServeHook(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 
-	fmt.Fprintf(w, "ok - %d", time.Now().Unix())
+	if Config("webhook_secret") == "" {
+		fmt.Fprintf(w, "ok - %d (pending: %d) — 警告：WEBHOOK_SECRET 未配置，/hook 未做鉴权",
+			time.Now().Unix(), info.PendingUpdateCount)
+		return
+	}
+
+	fmt.Fprintf(w, "ok - %d (pending: %d)", time.Now().Unix(), info.PendingUpdateCount)
 }
