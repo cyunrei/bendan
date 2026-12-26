@@ -7,7 +7,7 @@ import (
 	"log"
 	"net/http"
 
-	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	"github.com/go-telegram/bot/models"
 	"github.com/sxyazi/bendan/commands"
 	"github.com/sxyazi/bendan/db"
 	. "github.com/sxyazi/bendan/utils"
@@ -53,7 +53,7 @@ func WorkHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var update tgbotapi.Update
+	var update models.Update
 	if err := json.Unmarshal(body, &update); err != nil {
 		log.Println("Failed to parse update:", err)
 		http.Error(w, "bad request", http.StatusBadRequest)
@@ -61,8 +61,8 @@ func WorkHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Telegram 重投与队列重试都会走到这里，靠 update_id 唯一索引保证只处理一次。
-	if !db.ClaimUpdate(int64(update.UpdateID)) {
-		log.Printf("Update %d has already been processed, skipping", update.UpdateID)
+	if !db.ClaimUpdate(update.ID) {
+		log.Printf("Update %d has already been processed, skipping", update.ID)
 		w.WriteHeader(http.StatusOK)
 		return
 	}
@@ -74,7 +74,7 @@ func WorkHandler(w http.ResponseWriter, r *http.Request) {
 		if rec := recover(); rec != nil {
 			log.Println("Worker panicked:", rec)
 			// 释放占用，让 QStash 的重试可以重新处理这个 update。
-			db.ReleaseUpdate(int64(update.UpdateID))
+			db.ReleaseUpdate(update.ID)
 			http.Error(w, "worker failed", http.StatusInternalServerError)
 		}
 	}()

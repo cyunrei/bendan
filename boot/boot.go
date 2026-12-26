@@ -1,28 +1,32 @@
 package boot
 
 import (
+	"context"
 	"fmt"
+	"log"
 	"net/http"
 	"time"
 
-	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	tgb "github.com/go-telegram/bot"
 	"github.com/sxyazi/bendan/commands"
 	. "github.com/sxyazi/bendan/utils"
 )
 
 func ServePool() {
 	bot := commands.EnsureBot()
-	u := tgbotapi.NewUpdate(0)
-	u.Timeout = 60
+	ctx := context.Background()
 
-	bot.Request(&tgbotapi.DeleteWebhookConfig{})
-	for update := range bot.GetUpdatesChan(u) {
-		commands.Handle(&update)
+	if _, err := bot.DeleteWebhook(ctx, &tgb.DeleteWebhookParams{}); err != nil {
+		log.Println("Failed to delete webhook:", err)
 	}
+
+	// 长轮询：update 由库拉取后交给 EnsureBot 注册的默认 handler（即 commands.HandleCtx）。
+	bot.Start(ctx)
 }
 
 func ServeHook(w http.ResponseWriter, _ *http.Request) {
 	bot := commands.EnsureBot()
+	ctx := context.Background()
 
 	base := BaseURL()
 	if base == "" {
@@ -30,16 +34,15 @@ func ServeHook(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 
-	// tgbotapi v5.5.1 的 WebhookConfig 不支持 secret_token，这里直接调用 API。
-	params := tgbotapi.Params{}
-	params.AddNonEmpty("url", base+"/hook/")
-	params.AddNonEmpty("secret_token", Config("webhook_secret"))
-	if _, err := bot.MakeRequest("setWebhook", params); err != nil {
+	if _, err := bot.SetWebhook(ctx, &tgb.SetWebhookParams{
+		URL:         base + "/hook/",
+		SecretToken: Config("webhook_secret"),
+	}); err != nil {
 		fmt.Fprint(w, err.Error())
 		return
 	}
 
-	info, err := bot.GetWebhookInfo()
+	info, err := bot.GetWebhookInfo(ctx)
 	if err != nil {
 		fmt.Fprint(w, err.Error())
 		return

@@ -1,9 +1,11 @@
 package commands
 
 import (
+	"context"
 	"log"
 
-	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	tgb "github.com/go-telegram/bot"
+	"github.com/go-telegram/bot/models"
 	"github.com/sxyazi/bendan/db"
 	"github.com/sxyazi/bendan/types"
 )
@@ -19,7 +21,7 @@ func unpinOldMessages(chatID int64) {
 	}
 
 	for _, message := range messages[10:] {
-		if _, err := Bot.Request(&tgbotapi.UnpinChatMessageConfig{
+		if _, err := Bot.UnpinChatMessage(context.Background(), &tgb.UnpinChatMessageParams{
 			ChatID:    chatID,
 			MessageID: message.ID,
 		}); err == nil {
@@ -28,13 +30,13 @@ func unpinOldMessages(chatID int64) {
 	}
 }
 
-func Pin(msg *tgbotapi.Message) bool {
+func Pin(msg *models.Message) bool {
 	if msg.Text != "//pin" || msg.ReplyToMessage == nil {
 		return false
 	}
 
 	err := db.AddPinned(&types.PinnedMessage{
-		ID:     msg.ReplyToMessage.MessageID,
+		ID:     msg.ReplyToMessage.ID,
 		ChatID: msg.Chat.ID,
 	})
 	if err != nil {
@@ -42,16 +44,16 @@ func Pin(msg *tgbotapi.Message) bool {
 		return true
 	}
 
-	req, err := Bot.Request(&tgbotapi.PinChatMessageConfig{
+	_, err = Bot.PinChatMessage(context.Background(), &tgb.PinChatMessageParams{
 		ChatID:              msg.Chat.ID,
-		MessageID:           msg.ReplyToMessage.MessageID,
+		MessageID:           msg.ReplyToMessage.ID,
 		DisableNotification: true,
 	})
 
 	if err != nil {
-		log.Println("Error pinning message:", req.Description)
+		log.Println("Error pinning message:", err)
 
-		db.RemovePinned(msg.ReplyToMessage.MessageID, msg.Chat.ID)
+		db.RemovePinned(msg.ReplyToMessage.ID, msg.Chat.ID)
 		ReplyText(msg, "Check if the rights are enough in the chat")
 	}
 

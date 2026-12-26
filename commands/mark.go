@@ -4,13 +4,13 @@ import (
 	"math/rand"
 	"regexp"
 
-	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	"github.com/go-telegram/bot/models"
 	"github.com/sxyazi/bendan/commands/yes"
 )
 
 var reMark = regexp.MustCompile(`^[?？¿‽]+$`)
 
-func Mark(msg *tgbotapi.Message) bool {
+func Mark(msg *models.Message) bool {
 	if !reMark.MatchString(msg.Text) {
 		return false
 	}

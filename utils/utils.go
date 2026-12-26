@@ -15,7 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	"github.com/go-telegram/bot/models"
 )
 
 // MaxUpdateBody 是允许的 update 请求体上限，与 QStash 免费档单条消息上限一致。
@@ -25,11 +25,11 @@ func Value[T any](first T, _ ...any) T {
 	return first
 }
 
-func SenderName(msg *tgbotapi.Message) string {
+func SenderName(msg *models.Message) string {
 	var firstName, lastName, href string
 	if msg.SenderChat != nil {
 		firstName = msg.SenderChat.Title
-		href = fmt.Sprintf("tg://resolve?domain=%s", msg.SenderChat.UserName)
+		href = fmt.Sprintf("tg://resolve?domain=%s", msg.SenderChat.Username)
 	} else {
 		firstName = msg.From.FirstName
 		lastName = msg.From.LastName
@@ -116,24 +116,16 @@ func Config(name string) (s string) {
 	return string(value)
 }
 
-func CreateBot() *tgbotapi.BotAPI {
-	bot, err := tgbotapi.NewBotAPI(Config("bot_token"))
-	if err != nil {
-		log.Panic(err)
-	}
-
-	bot.Debug = false
-	log.Printf("Authorized on account %s", bot.Self.UserName)
-	return bot
-}
-
-func NeedToIgnore(bot *tgbotapi.BotAPI, text string) bool {
+// NeedToIgnore 判断 text 是否是发给其他 bot 的命令（如 `/sub@other_bot`）。
+//
+// username 为本 bot 的用户名，带不带 @ 都可以。
+func NeedToIgnore(username, text string) bool {
 	matches := regexp.MustCompile(`^\s*/\w+@(\w+(?:Bot|_bot))\b`).FindStringSubmatch(text)
 	if len(matches) == 0 {
 		return false
 	}
 
-	if matches[1] != bot.Self.UserName {
+	if matches[1] != strings.TrimPrefix(username, "@") {
 		return true
 	}
 	return false

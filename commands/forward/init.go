@@ -2,6 +2,7 @@ package forward
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,7 +12,8 @@ import (
 	"sync"
 	"unicode/utf16"
 
-	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	tgb "github.com/go-telegram/bot"
+	"github.com/go-telegram/bot/models"
 	"github.com/sxyazi/bendan/db"
 	"github.com/sxyazi/bendan/types"
 	. "github.com/sxyazi/bendan/utils"
@@ -48,7 +50,7 @@ func init() {
 	}
 }
 
-func uploadPhotos(bot *tgbotapi.BotAPI, fms []*types.ForwardedMessage, t *twitter, m *mastodon) ([2][]string, error) {
+func uploadPhotos(bot *tgb.Bot, fms []*types.ForwardedMessage, t *twitter, m *mastodon) ([2][]string, error) {
 	// non-photo-group message
 	if fms[0].PhotoID == "" {
 		return [2][]string{}, nil
@@ -63,7 +65,13 @@ func uploadPhotos(bot *tgbotapi.BotAPI, fms []*types.ForwardedMessage, t *twitte
 		go func() {
 			defer wg.Done()
 
-			rc, err := DownloadFile(Value(bot.GetFileDirectURL(fm.PhotoID)))
+			file, err := bot.GetFile(context.Background(), &tgb.GetFileParams{FileID: fm.PhotoID})
+			if err != nil {
+				fails = true
+				return
+			}
+
+			rc, err := DownloadFile(bot.FileDownloadLink(file))
 			if err != nil {
 				fails = true
 				return
@@ -86,22 +94,22 @@ func uploadPhotos(bot *tgbotapi.BotAPI, fms []*types.ForwardedMessage, t *twitte
 	return photos, nil
 }
 
-func formatText(text string, entities []tgbotapi.MessageEntity) string {
+func formatText(text string, entities []models.MessageEntity) string {
 	s := utf16.Encode([]rune(text))
 	offset := 0
 	for _, e := range entities {
 		var rep []uint16
 		switch e.Type {
-		case "mention":
+		case models.MessageEntityTypeMention:
 			username := s[e.Offset+1+offset : e.Offset+e.Length+offset]
 			rep = append(utf16.Encode([]rune("https://t.me/")), username...)
-		case "hashtag":
+		case models.MessageEntityTypeHashtag:
 			tag := string(utf16.Decode(s[e.Offset+1+offset : e.Offset+e.Length+offset]))
 			if collect.Contains(Cfg.AllowedTags, tag) {
 				continue
 			}
 			rep = nil
-		case "text_link":
+		case models.MessageEntityTypeTextLink:
 			text := s[e.Offset+offset : e.Offset+e.Length+offset]
 			rep = append(text, utf16.Encode([]rune(" ("+e.URL+")"))...)
 		default:
@@ -116,9 +124,9 @@ func formatText(text string, entities []tgbotapi.MessageEntity) string {
 	return strings.TrimSpace(string(utf16.Decode(s)))
 }
 
-func Mark(msg *tgbotapi.Message) error {
+func Mark(msg *models.Message) error {
 	fm := &types.ForwardedMessage{
-		ID:         msg.MessageID,
+		ID:         msg.ID,
 		Text:       formatText(msg.Text, msg.Entities),
 		ChatID:     msg.Chat.ID,
 		PhotoGroup: msg.MediaGroupID,
@@ -131,12 +139,12 @@ func Mark(msg *tgbotapi.Message) error {
 		fm.PhotoID = Value(collect.Last(msg.Photo)).FileID
 	}
 	if fm.PhotoGroup == "" {
-		fm.PhotoGroup = fmt.Sprintf("single_%d", msg.MessageID)
+		fm.PhotoGroup = fmt.Sprintf("single_%d", msg.ID)
 	}
 	return db.AddForwarded(fm)
 }
 
-func Forward(bot *tgbotapi.BotAPI, fms []*types.ForwardedMessage) (*types.ForwardedMessage, error) {
+func Forward(bot *tgb.Bot, fms []*types.ForwardedMessage) (*types.ForwardedMessage, error) {
 	t, m := newTwitter(), newMastodon()
 	photos, err := uploadPhotos(bot, fms, t, m)
 	if err != nil {

@@ -4,16 +4,16 @@ import (
 	"fmt"
 	"log"
 
-	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	"github.com/go-telegram/bot/models"
 	"github.com/sxyazi/bendan/commands/forward"
 	"github.com/sxyazi/bendan/db"
 	"github.com/sxyazi/bendan/types"
 )
 
-func ForwardMark(msg *tgbotapi.Message) bool {
+func ForwardMark(msg *models.Message) bool {
 	if !msg.IsAutomaticForward {
 		return false
-	} else if msg.ForwardFromChat == nil {
+	} else if !forwardedFromChat(msg) {
 		return true
 	} else if fmt.Sprint(msg.Chat.ID) != forward.Cfg.Group.ID {
 		return true
@@ -21,7 +21,7 @@ func ForwardMark(msg *tgbotapi.Message) bool {
 
 	group := msg.MediaGroupID
 	if group == "" {
-		group = fmt.Sprintf("single_%d", msg.MessageID)
+		group = fmt.Sprintf("single_%d", msg.ID)
 	}
 	if fm, err := db.GetForwardedGroupOne(group, msg.Chat.ID); err != nil {
 		return true
@@ -36,9 +36,9 @@ func ForwardMark(msg *tgbotapi.Message) bool {
 	}
 
 	rm := &types.RepliedMessage{
-		ID:        sent.MessageID,
+		ID:        sent.ID,
 		ChatID:    sent.Chat.ID,
-		RepliedTo: msg.MessageID,
+		RepliedTo: msg.ID,
 	}
 	if err := db.AddReplied(rm); err == nil {
 		_ = forward.Mark(msg)
@@ -48,10 +48,10 @@ func ForwardMark(msg *tgbotapi.Message) bool {
 	return true
 }
 
-func Forward(msg *tgbotapi.Message) bool {
+func Forward(msg *models.Message) bool {
 	if msg.ReplyToMessage == nil {
 		return false
-	} else if msg.ReplyToMessage.From.ID != Bot.Self.ID {
+	} else if msg.ReplyToMessage.From.ID != BotID() {
 		return false
 	} else if msg.Text != "c" && msg.Text != "d" {
 		return false
@@ -61,7 +61,7 @@ func Forward(msg *tgbotapi.Message) bool {
 		return false
 	}
 
-	rm, _ := db.GetReplied(msg.ReplyToMessage.MessageID, msg.Chat.ID)
+	rm, _ := db.GetReplied(msg.ReplyToMessage.ID, msg.Chat.ID)
 	if rm == nil {
 		return false
 	}

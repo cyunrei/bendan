@@ -16,7 +16,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	tgb "github.com/go-telegram/bot"
+	"github.com/go-telegram/bot/models"
 	"github.com/sxyazi/bendan/ai"
 	"github.com/sxyazi/bendan/db"
 	. "github.com/sxyazi/bendan/utils"
@@ -184,7 +185,7 @@ func (e *aiEntry) check() error {
 	return nil
 }
 
-func aiUserID(msg *tgbotapi.Message) int64 {
+func aiUserID(msg *models.Message) int64 {
 	if msg == nil || msg.From == nil {
 		return 0
 	}
@@ -272,7 +273,7 @@ func reformulateQuery(ctx context.Context, entry *aiEntry, query string) string 
 	return strings.TrimSpace(strings.TrimRight(s, ".,"))
 }
 
-func extractImage(msg *tgbotapi.Message) (fileID string, mimeType string) {
+func extractImage(msg *models.Message) (fileID string, mimeType string) {
 	if len(msg.Photo) > 0 {
 		return msg.Photo[len(msg.Photo)-1].FileID, "image/jpeg"
 	}
@@ -290,7 +291,7 @@ func extractImage(msg *tgbotapi.Message) (fileID string, mimeType string) {
 	return "", ""
 }
 
-func hasImage(msg *tgbotapi.Message) bool {
+func hasImage(msg *models.Message) bool {
 	id, _ := extractImage(msg)
 	return id != ""
 }
@@ -299,11 +300,11 @@ func downloadImage(fileID string) ([]byte, string, error) {
 	if Bot == nil {
 		return nil, "", errors.New("bot is not initialized")
 	}
-	fileURL, err := Bot.GetFileDirectURL(fileID)
+	file, err := Bot.GetFile(context.Background(), &tgb.GetFileParams{FileID: fileID})
 	if err != nil {
 		return nil, "", err
 	}
-	rc, err := DownloadFile(fileURL)
+	rc, err := DownloadFile(Bot.FileDownloadLink(file))
 	if err != nil {
 		return nil, "", err
 	}
@@ -350,7 +351,7 @@ func analyzeImage(ctx context.Context, entry *aiEntry, imgData []byte, mimeType 
 //	/ai <问题>            直接向 AI 提问（支持带图片或引用图片）
 //	/aiws <问题>          联网搜索后回答（支持带图片或引用图片）
 //	引用消息 + /ai <指令>  把被引用消息的文本/图片与指令一起发给 AI
-func AI(ctx context.Context, msg *tgbotapi.Message) bool {
+func AI(ctx context.Context, msg *models.Message) bool {
 	text := msg.Text
 	if text == "" {
 		text = msg.Caption
@@ -370,7 +371,7 @@ func AI(ctx context.Context, msg *tgbotapi.Message) bool {
 	return runAI(ctx, msg, query, m[1] == "ws")
 }
 
-func runAI(ctx context.Context, msg *tgbotapi.Message, query string, withSearch bool) bool {
+func runAI(ctx context.Context, msg *models.Message, query string, withSearch bool) bool {
 	query = strings.TrimSpace(query)
 	hasImg := hasImage(msg)
 	if query == "" {
@@ -501,7 +502,7 @@ func truncateForStream(s string) string {
 	return TruncateUTF8(s, maxTelegramRunes) + "…"
 }
 
-func streamAI(ctx context.Context, sent *tgbotapi.Message, entry *aiEntry, req ai.Request, sources []searchSource) {
+func streamAI(ctx context.Context, sent *models.Message, entry *aiEntry, req ai.Request, sources []searchSource) {
 	var (
 		mu       sync.Mutex
 		buf      strings.Builder

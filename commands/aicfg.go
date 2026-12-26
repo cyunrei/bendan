@@ -5,7 +5,7 @@ import (
 	"regexp"
 	"strings"
 
-	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	"github.com/go-telegram/bot/models"
 	"github.com/sxyazi/bendan/db"
 )
 
@@ -15,7 +15,7 @@ var reAICfg = regexp.MustCompile(`(?mi)^/aicfg(?:@\w+)?(?:\s+(\S+))?\s*$`)
 //
 //	/aicfg              查看当前使用的 provider 与可用列表
 //	/aicfg <provider>   切换当前用户使用的 provider（保存在 MongoDB）
-func AICfg(msg *tgbotapi.Message) bool {
+func AICfg(msg *models.Message) bool {
 	m := reAICfg.FindStringSubmatch(msg.Text)
 	if len(m) < 2 {
 		return false

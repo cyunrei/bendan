@@ -5,7 +5,7 @@ import (
 	"math/rand"
 	"strings"
 
-	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	"github.com/go-telegram/bot/models"
 	"github.com/sxyazi/bendan/commands/yes"
 )
 
@@ -19,8 +19,8 @@ func yesSel(a [2][]string, t *yes.Token) string {
 	return s[rand.Intn(len(s))]
 }
 
-func YesRight(msg *tgbotapi.Message) bool {
-	if msg.ForwardFromChat != nil && msg.ForwardFromChat.IsChannel() {
+func YesRight(msg *models.Message) bool {
+	if forwardedFromChannel(msg) {
 		return false
 	}
 
@@ -56,8 +56,8 @@ func YesRight(msg *tgbotapi.Message) bool {
 	return true
 }
 
-func YesIs(msg *tgbotapi.Message) bool {
-	if msg.ForwardFromChat != nil && msg.ForwardFromChat.IsChannel() {
+func YesIs(msg *models.Message) bool {
+	if forwardedFromChannel(msg) {
 		return false
 	}
 
@@ -92,8 +92,8 @@ func YesIs(msg *tgbotapi.Message) bool {
 	return true
 }
 
-func YesCan(msg *tgbotapi.Message) bool {
-	if msg.ForwardFromChat != nil && msg.ForwardFromChat.IsChannel() {
+func YesCan(msg *models.Message) bool {
+	if forwardedFromChannel(msg) {
 		return false
 	}
 
@@ -114,8 +114,8 @@ func YesCan(msg *tgbotapi.Message) bool {
 	return true
 }
 
-func YesLook(msg *tgbotapi.Message) bool {
-	if msg.ForwardFromChat != nil && msg.ForwardFromChat.IsChannel() {
+func YesLook(msg *models.Message) bool {
+	if forwardedFromChannel(msg) {
 		return false
 	}
 

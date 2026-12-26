@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	"github.com/go-telegram/bot/models"
 	collect "github.com/sxyazi/go-collection"
 )
 
@@ -70,7 +70,7 @@ var seDontworry = []string{
 	"$0，对人性仍抱有期待，已经很厉害了",
 }
 
-func Dontworry(msg *tgbotapi.Message) bool {
+func Dontworry(msg *models.Message) bool {
 	var rep string
 	if collect.Contains([]string{"/没关系", "/没事的"}, msg.Text) {
 		rep = msg.Text[1:]

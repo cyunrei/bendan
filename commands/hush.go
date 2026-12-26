@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"time"
 
-	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	"github.com/go-telegram/bot/models"
 )
 
 const hushDuration = 30 * time.Minute
@@ -24,9 +24,9 @@ func init() {
 	}
 }
 
-func Hush(msg *tgbotapi.Message) bool {
+func Hush(msg *models.Message) bool {
 	path := filepath.Join(hushDir, strconv.FormatInt(msg.Chat.ID, 10))
-	repliesToBot := msg.ReplyToMessage != nil && msg.ReplyToMessage.From.ID == Bot.Self.ID
+	repliesToBot := msg.ReplyToMessage != nil && msg.ReplyToMessage.From.ID == BotID()
 
 	if repliesToBot && reHush.MatchString(msg.Text) {
 		if err := os.WriteFile(path, nil, 0644); err == nil {

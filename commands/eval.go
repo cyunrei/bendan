@@ -5,13 +5,13 @@ import (
 	"regexp"
 	"strings"
 
-	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	"github.com/go-telegram/bot/models"
 	"github.com/sxyazi/bendan/commands/eval"
 )
 
 var reEval = regexp.MustCompile(`(?mi)^//\s*(go|golang|js|javascript|node|nodejs)[\s\n]+([\s\S]+)`)
 
-func Eval(msg *tgbotapi.Message) bool {
+func Eval(msg *models.Message) bool {
 	matches := reEval.FindStringSubmatch(msg.Text)
 	if len(matches) < 3 {
 		return false

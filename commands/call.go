@@ -5,11 +5,11 @@ import (
 	"strings"
 	"unicode/utf16"
 
-	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	"github.com/go-telegram/bot/models"
 	. "github.com/sxyazi/bendan/utils"
 )
 
-func targetOfInteraction(msg *tgbotapi.Message) string {
+func targetOfInteraction(msg *models.Message) string {
 	// Raise a call blandly
 	r := msg.ReplyToMessage
 	if r == nil {
@@ -21,21 +21,21 @@ func targetOfInteraction(msg *tgbotapi.Message) string {
 	}
 
 	// Aiming at one mentioned by this bot
-	if r.From.ID == Bot.Self.ID {
+	if r.From.ID == BotID() {
 		for _, e := range r.Entities {
 			switch e.Type {
-			case "text_mention":
+			case models.MessageEntityTypeTextMention:
 				if e.User == nil {
 					continue
 				}
-				if e.User.ID != msg.From.ID && e.User.ID != Bot.Self.ID {
-					return SenderName(&tgbotapi.Message{From: e.User})
+				if e.User.ID != msg.From.ID && e.User.ID != BotID() {
+					return SenderName(&models.Message{From: e.User})
 				}
-			case "text_link":
+			case models.MessageEntityTypeTextLink:
 				if !strings.HasPrefix(e.URL, "tg://resolve?domain=") {
 					continue
 				}
-				if msg.SenderChat == nil || msg.SenderChat.UserName != e.URL[20:] {
+				if msg.SenderChat == nil || msg.SenderChat.Username != e.URL[20:] {
 					s := utf16.Encode([]rune(r.Text))
 					return fmt.Sprintf(`<a href="%s">%s</a>`, e.URL,
 						string(utf16.Decode(s[e.Offset:e.Offset+e.Length])))
@@ -48,7 +48,7 @@ func targetOfInteraction(msg *tgbotapi.Message) string {
 	return SenderName(r)
 }
 
-func Call(msg *tgbotapi.Message) bool {
+func Call(msg *models.Message) bool {
 	// valid:   /call
 	// invalid: //call
 	if len(msg.Text) < 2 || msg.Text[0] != '/' || msg.Text[1] == '/' {

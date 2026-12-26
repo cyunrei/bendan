@@ -1,10 +1,12 @@
 package commands
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 
-	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	tgb "github.com/go-telegram/bot"
+	"github.com/go-telegram/bot/models"
 	. "github.com/sxyazi/bendan/utils"
 	collect "github.com/sxyazi/go-collection"
 )
@@ -34,7 +36,7 @@ func dataCenterBy(fileID string) int {
 	return -1
 }
 
-func Whoami(msg *tgbotapi.Message) bool {
+func Whoami(msg *models.Message) bool {
 	if msg.Text != "//whoami" {
 		return false
 	}
@@ -43,9 +45,13 @@ func Whoami(msg *tgbotapi.Message) bool {
 	text := fmt.Sprintf("User ID: <code>%d</code>\nChat ID: <code>%d</code>", msg.From.ID, msg.Chat.ID)
 
 	// Data center
-	photo, _ := collect.First(Value(Bot.GetUserProfilePhotos(tgbotapi.UserProfilePhotosConfig{UserID: msg.From.ID})).Photos)
-	if p, ok := collect.First(photo); ok {
-		text += fmt.Sprintf("\nUser DC: <code>%d</code>", dataCenterBy(p.FileID))
+	photos, err := Bot.GetUserProfilePhotos(context.Background(), &tgb.GetUserProfilePhotosParams{UserID: msg.From.ID})
+	if err == nil {
+		if sizes, ok := collect.First(photos.Photos); ok {
+			if p, ok := collect.First(sizes); ok {
+				text += fmt.Sprintf("\nUser DC: <code>%d</code>", dataCenterBy(p.FileID))
+			}
+		}
 	}
 
 	ReplyText(msg, text)

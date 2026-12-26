@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"time"
 
-	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	"github.com/go-telegram/bot/models"
 	"github.com/sxyazi/bendan/commands"
 	. "github.com/sxyazi/bendan/utils"
 	"github.com/upstash/qstash-go"
@@ -61,7 +61,7 @@ func HookHandler(w http.ResponseWriter, r *http.Request) {
 	token := Config("qstash_token")
 	if token == "" {
 		// 未配置队列时退回同步处理（本地调试或尚未迁移的部署）。
-		var update tgbotapi.Update
+		var update models.Update
 		if err := json.Unmarshal(body, &update); err != nil {
 			log.Println("Failed to parse update:", err)
 			w.WriteHeader(http.StatusOK)

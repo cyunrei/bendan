@@ -1,53 +1,49 @@
 package commands
 
 import (
+	"context"
 	"log"
 
-	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	tgb "github.com/go-telegram/bot"
+	"github.com/go-telegram/bot/models"
 )
 
-func SendText(chat int64, text string) *tgbotapi.Message {
-	m, err := Bot.Send(tgbotapi.MessageConfig{
-		BaseChat:              tgbotapi.BaseChat{ChatID: chat},
-		Text:                  text,
-		ParseMode:             tgbotapi.ModeHTML,
-		Entities:              nil,
-		DisableWebPagePreview: true,
+func SendText(chat int64, text string) *models.Message {
+	m, err := Bot.SendMessage(context.Background(), &tgb.SendMessageParams{
+		ChatID:             chat,
+		Text:               text,
+		ParseMode:          models.ParseModeHTML,
+		LinkPreviewOptions: &models.LinkPreviewOptions{IsDisabled: tgb.True()},
 	})
 	if err != nil {
 		log.Println("Error occurred while replying text:", err)
 		return nil
 	}
-	return &m
+	return m
 }
 
-func ReplyText(msg *tgbotapi.Message, text string) *tgbotapi.Message {
-	m, err := Bot.Send(tgbotapi.MessageConfig{
-		BaseChat: tgbotapi.BaseChat{
-			ChatID:           msg.Chat.ID,
-			ReplyToMessageID: msg.MessageID,
-		},
-		Text:                  text,
-		ParseMode:             tgbotapi.ModeHTML,
-		Entities:              nil,
-		DisableWebPagePreview: true,
+func ReplyText(msg *models.Message, text string) *models.Message {
+	m, err := Bot.SendMessage(context.Background(), &tgb.SendMessageParams{
+		ChatID:             msg.Chat.ID,
+		Text:               text,
+		ParseMode:          models.ParseModeHTML,
+		LinkPreviewOptions: &models.LinkPreviewOptions{IsDisabled: tgb.True()},
+		ReplyParameters:    &models.ReplyParameters{MessageID: msg.ID},
 	})
 	if err != nil {
 		log.Println("Error occurred while replying text:", err)
 		return nil
 	}
-	return &m
+	return m
 }
 
-func EditText(sent *tgbotapi.Message, text string) bool {
-	_, err := Bot.Request(tgbotapi.EditMessageTextConfig{
-		BaseEdit: tgbotapi.BaseEdit{
-			ChatID:    sent.Chat.ID,
-			MessageID: sent.MessageID,
-		},
-		Text:                  text,
-		ParseMode:             tgbotapi.ModeHTML,
-		DisableWebPagePreview: true,
+func EditText(sent *models.Message, text string) bool {
+	_, err := Bot.EditMessageText(context.Background(), &tgb.EditMessageTextParams{
+		ChatID:             sent.Chat.ID,
+		MessageID:          sent.ID,
+		Text:               text,
+		ParseMode:          models.ParseModeHTML,
+		LinkPreviewOptions: &models.LinkPreviewOptions{IsDisabled: tgb.True()},
 	})
 	if err != nil {
 		log.Println("Error occurred while editing text:", err)
@@ -55,21 +51,41 @@ func EditText(sent *tgbotapi.Message, text string) bool {
 	return err == nil
 }
 
-func DeleteMessage(sent *tgbotapi.Message) bool {
-	_, err := Bot.Request(tgbotapi.DeleteMessageConfig{ChatID: sent.Chat.ID, MessageID: sent.MessageID})
+func DeleteMessage(sent *models.Message) bool {
+	_, err := Bot.DeleteMessage(context.Background(), &tgb.DeleteMessageParams{
+		ChatID:    sent.Chat.ID,
+		MessageID: sent.ID,
+	})
 	return err == nil
 }
 
-func RespondInlineQuery(id string, result any) *tgbotapi.APIResponse {
-	resp, err := Bot.Request(tgbotapi.InlineConfig{
+func RespondInlineQuery(id string, result models.InlineQueryResult) bool {
+	_, err := Bot.AnswerInlineQuery(context.Background(), &tgb.AnswerInlineQueryParams{
 		InlineQueryID: id,
-		Results:       []any{result},
+		Results:       []models.InlineQueryResult{result},
 		CacheTime:     60,
 		IsPersonal:    true,
 	})
 	if err != nil {
 		log.Println("Error occurred while responding inline query:", err)
-		return nil
+		return false
 	}
-	return resp
+	return true
+}
+
+// forwardedFromChannel 判断消息是否转发自频道。
+func forwardedFromChannel(msg *models.Message) bool {
+	return msg.ForwardOrigin != nil && msg.ForwardOrigin.Type == models.MessageOriginTypeChannel
+}
+
+// forwardedFromChat 判断消息是否转发自频道或群组。
+func forwardedFromChat(msg *models.Message) bool {
+	if msg.ForwardOrigin == nil {
+		return false
+	}
+	switch msg.ForwardOrigin.Type {
+	case models.MessageOriginTypeChannel, models.MessageOriginTypeChat:
+		return true
+	}
+	return false
 }

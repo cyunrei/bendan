@@ -7,7 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
-	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	"github.com/go-telegram/bot/models"
 	"github.com/sxyazi/bendan/commands/purify"
 	"github.com/sxyazi/bendan/utils"
 )
@@ -52,7 +52,7 @@ func purifyDo(s string) chan []*purifyResult {
 	return ch
 }
 
-func Purify(msg *tgbotapi.Message) bool {
+func Purify(msg *models.Message) bool {
 	ch := purifyDo(msg.Text + "\n" + msg.Caption)
 	if ch == nil {
 		return false
@@ -80,7 +80,7 @@ func Purify(msg *tgbotapi.Message) bool {
 	return true
 }
 
-func PurifyViaQuery(query *tgbotapi.InlineQuery) bool {
+func PurifyViaQuery(query *models.InlineQuery) bool {
 	ch := purifyDo(query.Query)
 	if ch == nil {
 		return false
@@ -97,12 +97,11 @@ func PurifyViaQuery(query *tgbotapi.InlineQuery) bool {
 		return false
 	}
 
-	result := tgbotapi.InlineQueryResultArticle{
-		Type:  "article",
+	result := &models.InlineQueryResultArticle{
 		ID:    uuid.New().String(),
 		Title: utils.TruncateUTF8(text, 64),
-		InputMessageContent: tgbotapi.InputTextMessageContent{
-			Text: text,
+		InputMessageContent: models.InputTextMessageContent{
+			MessageText: text,
 		},
 	}
 	RespondInlineQuery(query.ID, result)

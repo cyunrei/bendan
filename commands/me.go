@@ -4,11 +4,11 @@ import (
 	"fmt"
 	"strings"
 
-	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	"github.com/go-telegram/bot/models"
 	. "github.com/sxyazi/bendan/utils"
 )
 
-func Me(msg *tgbotapi.Message) bool {
+func Me(msg *models.Message) bool {
 	if !strings.HasPrefix(msg.Text, "/me") {
 		return false
 	}

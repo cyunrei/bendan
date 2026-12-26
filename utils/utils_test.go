@@ -3,7 +3,6 @@ package utils
 import (
 	"testing"
 
-	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	collect "github.com/sxyazi/go-collection"
 )
 
@@ -16,6 +15,9 @@ func Test_NeedToIgnore(t *testing.T) {
 		{"@RustRss_bot", false},
 		{"/sub@username", false},
 
+		{"/sub@bendan_bot", false},
+		{" /sub@bendan_bot xx ", false},
+
 		{"/sub@RustRss_bot", true},
 		{"/sub@RustRssBot", true},
 		{" /sub@RustRssBot ", true},
@@ -24,10 +26,12 @@ func Test_NeedToIgnore(t *testing.T) {
 		{" /sub@RustRssBot xx ", true},
 	}
 
-	bot := &tgbotapi.BotAPI{Self: tgbotapi.User{UserName: "@bendan_bot"}}
-	for _, d := range data {
-		if NeedToIgnore(bot, d.string) != d.bool {
-			t.Errorf("NeedToIgnore(%s) = %v, want %v", d.string, NeedToIgnore(bot, d.string), d.bool)
+	// 用户名带不带 @ 都应等价。
+	for _, username := range []string{"bendan_bot", "@bendan_bot"} {
+		for _, d := range data {
+			if NeedToIgnore(username, d.string) != d.bool {
+				t.Errorf("NeedToIgnore(%s, %s) = %v, want %v", username, d.string, NeedToIgnore(username, d.string), d.bool)
+			}
 		}
 	}
 }
