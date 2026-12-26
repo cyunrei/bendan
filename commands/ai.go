@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
 	"io"
 	"log"
 	"net/http"
@@ -14,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	tgb "github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
@@ -24,10 +22,29 @@ import (
 )
 
 const (
-	systemPrompt     = "严格使用无格式的纯文本输出。禁止使用 Markdown、加粗、斜体、标题、列表、代码块、引用、链接、表情符号等任何格式标记，只能输出连续的自然语言文本："
-	tavilyEndpoint   = "https://api.tavily.com/search"
+	// plainPrompt 用于不需要排版的中间结果（搜索关键词、图片分析）。
+	plainPrompt = "严格使用无格式的纯文本输出。禁止使用 Markdown、加粗、斜体、标题、列表、代码块、引用、链接、表情符号等任何格式标记，只能输出连续的自然语言文本："
+
+	// markdownPrompt 用于最终回答：允许 Markdown，由 Telegram Rich Messages 渲染。
+	markdownPrompt = "使用 Markdown 排版回答，按需使用标题、列表、表格、代码块与引用，禁止使用 HTML 标签与表情符号："
+
+	tavilyEndpoint = "https://api.tavily.com/search"
+
+	// maxTelegramRunes 是普通文本消息的长度上限（API 限制 4096 字符）。
 	maxTelegramRunes = 3800
+	// maxRichRunes 是富文本消息的长度上限（API 限制 32768 字符），给来源与附加说明留出余量。
+	maxRichRunes = 32000
 )
+
+// answerSystemPrompt 返回最终回答使用的 system prompt。
+//
+// 关闭富文本时退回纯文本提示词，避免 Markdown 标记被原样显示。
+func answerSystemPrompt() string {
+	if richMessagesEnabled() {
+		return markdownPrompt
+	}
+	return plainPrompt
+}
 
 var reAI = regexp.MustCompile(`(?mi)^/ai(ws)?(?:@\w+)?(?:\s+([\s\S]+)|$)`)
 
@@ -253,7 +270,7 @@ func reformulateQuery(ctx context.Context, entry *aiEntry, query string) string 
 	temp := 0.1
 	text, err := entry.provider.Generate(ctx, ai.Request{
 		Model:       entry.model,
-		System:      systemPrompt,
+		System:      plainPrompt,
 		Prompt:      prompt,
 		MaxTokens:   40,
 		Temperature: &temp,
@@ -332,7 +349,7 @@ func analyzeImage(ctx context.Context, entry *aiEntry, imgData []byte, mimeType 
 
 	text, err := entry.provider.Generate(ctx, ai.Request{
 		Model:     entry.visionModel,
-		System:    systemPrompt,
+		System:    plainPrompt,
 		Prompt:    prompt,
 		Image:     imgData,
 		ImageMIME: mimeType,
@@ -405,14 +422,14 @@ func runAI(ctx context.Context, msg *models.Message, query string, withSearch bo
 		pending = "联网搜索中…"
 	}
 
-	sent := ReplyText(msg, pending)
-	if sent == nil {
+	prog := newAIProgress(ctx, msg, pending)
+	if prog == nil {
 		return true
 	}
 
 	entry := loadAIRegistry().resolve(aiUserID(msg))
 	if err := entry.check(); err != nil {
-		EditText(sent, html.EscapeString(err.Error()))
+		prog.Fail(err.Error())
 		return true
 	}
 
@@ -452,7 +469,7 @@ func runAI(ctx context.Context, msg *models.Message, query string, withSearch bo
 
 	var sources []searchSource
 	if withSearch {
-		EditText(sent, "联网搜索中…")
+		prog.Status("联网搜索中…")
 		searchInput := userQuery
 		if quoted != "" {
 			searchInput = searchInput + "\n\n引用消息：\n" + quoted
@@ -471,7 +488,7 @@ func runAI(ctx context.Context, msg *models.Message, query string, withSearch bo
 	}
 
 	if hasImg || withSearch {
-		EditText(sent, "思考中…")
+		prog.Status("思考中…")
 	}
 
 	if query == "" {
@@ -485,9 +502,9 @@ func runAI(ctx context.Context, msg *models.Message, query string, withSearch bo
 		passMime = mimeType
 	}
 
-	streamAI(ctx, sent, entry, ai.Request{
+	streamAI(ctx, prog, entry, ai.Request{
 		Model:     entry.model,
-		System:    systemPrompt,
+		System:    answerSystemPrompt(),
 		Prompt:    query,
 		Image:     passImg,
 		ImageMIME: passMime,
@@ -495,14 +512,7 @@ func runAI(ctx context.Context, msg *models.Message, query string, withSearch bo
 	return true
 }
 
-func truncateForStream(s string) string {
-	if utf8.RuneCountInString(s) <= maxTelegramRunes {
-		return s
-	}
-	return TruncateUTF8(s, maxTelegramRunes) + "…"
-}
-
-func streamAI(ctx context.Context, sent *models.Message, entry *aiEntry, req ai.Request, sources []searchSource) {
+func streamAI(ctx context.Context, prog aiProgress, entry *aiEntry, req ai.Request, sources []searchSource) {
 	var (
 		mu       sync.Mutex
 		buf      strings.Builder
@@ -521,73 +531,51 @@ func streamAI(ctx context.Context, sent *models.Message, entry *aiEntry, req ai.
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 
-	citationFooter := formatCitations(sources)
-
-	var lastSent string
 	flush := func() {
 		mu.Lock()
 		text := buf.String()
 		mu.Unlock()
-		text = truncateForStream(text)
-		if text == "" || text == lastSent {
-			return
-		}
-		if EditText(sent, html.EscapeString(text)) {
-			lastSent = text
-		}
+		prog.Update(text)
 	}
 
 	for {
 		select {
 		case err := <-streamCh:
 			flush()
+
 			mu.Lock()
 			final := buf.String()
 			mu.Unlock()
-			final = truncateForStream(final)
-			escaped := html.EscapeString(final)
-			if citationFooter != "" && final != "" {
-				EditText(sent, escaped+citationFooter)
-			}
+
 			if err != nil {
 				log.Println("AI stream failed:", err)
 				if final == "" {
-					EditText(sent, "请求失败："+html.EscapeString(err.Error()))
+					prog.Finish("请求失败："+err.Error(), "", nil)
 				} else {
-					EditText(sent, escaped+"\n\n[请求失败："+html.EscapeString(err.Error())+"]")
+					prog.Finish(final, "\n\n[请求失败："+err.Error()+"]", sources)
 				}
+				return
 			}
+
+			prog.Finish(final, "", sources)
 			return
 		case <-ctx.Done():
 			// 超出时间预算（如 serverless 即将回收实例）：把已生成的内容发出去并标注截断，
 			// 避免消息永远停在“思考中…”。
 			flush()
+
 			mu.Lock()
-			final := truncateForStream(buf.String())
+			final := buf.String()
 			mu.Unlock()
+
 			if final == "" {
-				EditText(sent, "请求超时，未能完成生成")
+				prog.Finish("请求超时，未能完成生成", "", nil)
 			} else {
-				EditText(sent, html.EscapeString(final)+citationFooter+"\n\n[已超时截断]")
+				prog.Finish(final, "\n\n[已超时截断]", sources)
 			}
 			return
 		case <-ticker.C:
 			flush()
 		}
 	}
-}
-
-func formatCitations(sources []searchSource) string {
-	if len(sources) == 0 {
-		return ""
-	}
-	var sb strings.Builder
-	sb.WriteString("\n\n来源：\n")
-	for i, s := range sources {
-		if i > 0 {
-			sb.WriteString("\n")
-		}
-		fmt.Fprintf(&sb, `[%d] <a href="%s">%s</a>`, i+1, s.URL, s.Title)
-	}
-	return sb.String()
 }

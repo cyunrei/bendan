@@ -20,6 +20,7 @@
 - 直接发送或回复 `//lang code` 执行代码（可多行），目前支持 Go、JavaScript，如 `//js Math.sin(45)`
 - 直接发送或回复 `/ai <问题>`，Bot 调用 AI 回答；引用一条消息后发送 `/ai <指令>`（如 `总结`、`翻译成英文`），Bot 将被引用消息与指令一起交给 AI 处理
 - 直接发送或回复 `/aiws <问题>`：Bot 先把问题提炼成最佳搜索关键词，再通过 Tavily 联网检索 5 条结果，然后交给 AI 总结并附引用编号（`[1][2]`）；回复末尾列出来源链接（需要配置 `ai_search_api_key`）。引用消息后的 `/aiws` 同 `/ai`，会把被引用消息一起带去用于关键词提炼
+- `/ai`、`/aiws` 的回复使用 Telegram Rich Messages 渲染 Markdown（标题、列表、表格、代码块等）；私聊会边生成边预览草稿，群组与频道只在生成结束后发送最终内容。富文本不可用或解析失败时自动退回纯文本，也可配置 `ai_rich_messages` 整体关闭
 - 直接发送 `/aicfg`，Bot 回复当前使用的 AI provider 与可用列表；发送 `/aicfg <provider>` 切换自己使用的 provider（保存在 MongoDB，需要配置 `db_uri`）
 - 转发 Telegram channel 消息到 Twitter、Mastodon
 
@@ -45,6 +46,7 @@
 - `AI_<NAME>_VISION_MODEL`：（可选）主模型不支持图片输入时，用于预先分析图片的模型。`google` 不配置时默认 `gemma-4-31b-it`；其他 provider 不配置则直接把图片交给主模型
 - `AI_API_KEY` / `AI_MODEL` / `AI_VISION_MODEL`：（兼容旧配置）仅对 `google` 生效。Google AI Studio 的 API Key 可在 https://aistudio.google.com/app/apikey 申请
 - `AI_SEARCH_API_KEY`：（可选）Tavily Search 的 API Key，用于 `/ai` 命令联网检索。配置后 Bot 会先调用 Tavily 搜索 5 条结果再交给 AI 总结，并在回复末尾附上来源链接。不配置则不启用搜索。申请地址 https://tavily.com
+- `AI_RICH_MESSAGES`：（可选）是否用 Telegram Rich Messages 渲染 `/ai`、`/aiws` 的回复，默认开启。设为 `false` / `0` / `off` / `no` 时退回纯文本输出（AI 也不会再使用 Markdown 排版）
 
 除 `google`（Gemini）外，其余 provider 一律按 OpenAI 兼容协议（`/chat/completions`）接入，因此 DeepSeek、Moonshot、OpenRouter、one-api、小米等只要提供 base URL 与 API Key 即可，无需改代码。
 
@@ -87,6 +89,7 @@ Telegram 只等待约 60 秒，超时或非 2xx 都会重投同一个 update；�
   "ai_xiaomi_base_url": "小米的 OpenAI 兼容端点，如 https://…/v1",
   "ai_xiaomi_model": "mimo-…（非 google 的 provider 必须配置模型）",
   "ai_search_api_key": "Tavily Search 的 API Key（可选；不配置则 /aiws 不联网）",
+  "ai_rich_messages": "false（可选；关闭后 /ai、/aiws 的回复退回纯文本）",
   "forward_config": {
     "group": {
       "id": "channel 关联群组 ID，可通过 //whoami 指令查询",
