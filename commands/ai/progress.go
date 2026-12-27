@@ -4,9 +4,19 @@ import (
 	"context"
 	"html"
 	"log"
+	"strings"
+	"sync"
+	"time"
 
 	tgb "github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+)
+
+const (
+	// typingInterval 是补发“正在输入”的间隔，动作本身约 5 秒后失效。
+	typingInterval = 4 * time.Second
+	// maxRichEditFails 是富文本编辑连续失败多少次后降级为纯文本。
+	maxRichEditFails = 3
 )
 
 // aiProgress 负责把 AI 的生成过程呈现给用户。
@@ -21,6 +31,46 @@ type aiProgress interface {
 	Fail(text string)
 }
 
+// startTyping 在群组与频道里持续发送“正在输入”动作，返回停止函数（可重复调用）。
+//
+// 私聊已有草稿预览，不需要再叠加输入指示。
+func startTyping(ctx context.Context, bot Bot, msg *models.Message) func() {
+	if msg.Chat.Type == models.ChatTypePrivate {
+		return func() {}
+	}
+
+	send := func() {
+		if _, err := bot.SendChatAction(ctx, &tgb.SendChatActionParams{
+			ChatID:          msg.Chat.ID,
+			MessageThreadID: msg.MessageThreadID,
+			Action:          models.ChatActionTyping,
+		}); err != nil {
+			log.Println("Failed to send chat action:", err)
+		}
+	}
+
+	send()
+
+	done := make(chan struct{})
+	var once sync.Once
+	go func() {
+		ticker := time.NewTicker(typingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				send()
+			}
+		}
+	}()
+
+	return func() { once.Do(func() { close(done) }) }
+}
+
 // newAIProgress 按会话类型选择展示方式，占位消息发送失败时返回 nil。
 func newAIProgress(ctx context.Context, bot Bot, msg *models.Message, pending string) aiProgress {
 	rich := richMessagesEnabled()
@@ -30,13 +80,15 @@ func newAIProgress(ctx context.Context, bot Bot, msg *models.Message, pending st
 		return &draftProgress{ctx: ctx, bot: bot, msg: msg, draftID: msg.ID}
 	}
 
-	// 群组与频道没有草稿：生成期间只更新状态，结束后再发最终内容。
-	// 关闭富文本时沿用旧行为，把内容流式编辑进占位消息。
-	p := newMessageProgress(ctx, bot, msg, pending, !rich)
-	if p == nil {
-		return nil
+	// 群组与频道没有草稿，但 editMessageText 支持 rich_message，可以靠反复编辑流式渲染。
+	if rich {
+		if p := newRichMessageProgress(ctx, bot, msg, pending); p != nil {
+			return p
+		}
 	}
-	return p
+
+	// 富文本不可用或已关闭：占位消息 + 纯文本流式编辑。
+	return newMessageProgress(ctx, bot, msg, pending)
 }
 
 // draftProgress 用 sendRichMessageDraft 边生成边预览，结束时用 sendRichMessage 落库。
@@ -147,34 +199,52 @@ func (p *draftProgress) sendDraft(text string) bool {
 }
 
 func (p *draftProgress) degrade() {
-	p.degraded = newMessageProgress(p.ctx, p.bot, p.msg, "思考中…", true)
+	p.degraded = newMessageProgress(p.ctx, p.bot, p.msg, "思考中…")
 	if p.degraded == nil {
 		p.plain = true
 	}
 }
 
-// messageProgress 先发一条占位消息，再把状态与最终内容编辑进去。
+// messageProgress 先发一条占位消息，再把状态与内容编辑进去。
 //
-// streamContent 为 true 时沿用旧行为：把内容流式编辑进占位消息（纯文本）；
-// 为 false 时生成期间只更新状态，结束后发一条富文本并删掉占位消息。
+// rich 为 true 时用 editMessageText(rich_message) 刷新，实时渲染 Markdown；
+// 为 false 时退回纯文本流式编辑。wantRich 记住用户是否想要富文本，
+// 这样即使中途降级，结束时仍会再试一次富文本。
 type messageProgress struct {
-	ctx           context.Context
-	bot           Bot
-	msg           *models.Message
-	sent          *models.Message
-	streamContent bool
-	lastContent   string
+	ctx         context.Context
+	bot         Bot
+	msg         *models.Message
+	sent        *models.Message
+	rich        bool
+	wantRich    bool
+	lastContent string
+	richFails   int
 }
 
-func newMessageProgress(ctx context.Context, bot Bot, msg *models.Message, pending string, streamContent bool) *messageProgress {
+func newMessageProgress(ctx context.Context, bot Bot, msg *models.Message, pending string) *messageProgress {
 	sent := replyText(bot, msg, pending)
 	if sent == nil {
 		return nil
 	}
-	return &messageProgress{ctx: ctx, bot: bot, msg: msg, sent: sent, streamContent: streamContent, lastContent: pending}
+	return &messageProgress{ctx: ctx, bot: bot, msg: msg, sent: sent, lastContent: pending}
 }
 
-// edit 把内容编辑进占位消息，内容没变时不重复请求（避免 “message is not modified”）。
+// newRichMessageProgress 发一条富文本占位消息，失败时返回 nil（调用方退回纯文本占位）。
+func newRichMessageProgress(ctx context.Context, bot Bot, msg *models.Message, pending string) *messageProgress {
+	sent, err := bot.SendRichMessage(ctx, &tgb.SendRichMessageParams{
+		ChatID:          msg.Chat.ID,
+		MessageThreadID: msg.MessageThreadID,
+		RichMessage:     models.InputRichMessage{Markdown: pending},
+		ReplyParameters: &models.ReplyParameters{MessageID: msg.ID, AllowSendingWithoutReply: true},
+	})
+	if err != nil {
+		log.Println("Failed to send rich placeholder:", err)
+		return nil
+	}
+	return &messageProgress{ctx: ctx, bot: bot, msg: msg, sent: sent, rich: true, wantRich: true, lastContent: pending}
+}
+
+// edit 把内容以纯文本编辑进占位消息，内容没变时不重复请求（避免 “message is not modified”）。
 func (p *messageProgress) edit(content string) {
 	if content == p.lastContent {
 		return
@@ -184,12 +254,72 @@ func (p *messageProgress) edit(content string) {
 	}
 }
 
+// editRich 用富文本刷新占位消息，返回是否成功。
+//
+// 流式过程中的 Markdown 常常是半截的（未闭合的 ** 或 ```），单帧解析失败时跳过这一帧、
+// 保留上一帧好内容；连续失败 maxRichEditFails 次才降级为纯文本编辑。
+func (p *messageProgress) editRich(content string) bool {
+	if content == p.lastContent {
+		return true
+	}
+
+	_, err := p.bot.EditMessageText(context.Background(), &tgb.EditMessageTextParams{
+		ChatID:      p.sent.Chat.ID,
+		MessageID:   p.sent.ID,
+		RichMessage: &models.InputRichMessage{Markdown: content},
+	})
+	if err == nil || notModified(err) {
+		p.lastContent = content
+		p.richFails = 0
+		return true
+	}
+
+	if !richUnavailable(err) {
+		// 限流、权限与网络错误不该静默改变渲染方式。
+		log.Println("Failed to edit rich message:", err)
+		return false
+	}
+
+	p.richFails++
+	log.Println("Rich message edit rejected:", err)
+	if p.richFails >= maxRichEditFails {
+		log.Println("Rich message edits keep failing, falling back to plain text")
+		p.rich = false
+	}
+	return false
+}
+
+// sendRichFinal 补发一条富文本消息并删掉占位消息，返回是否成功。
+func (p *messageProgress) sendRichFinal(text, suffix string, sources []searchSource) bool {
+	// ctx 可能已经超时（serverless 即将回收实例），最终内容不能再跟着它取消。
+	_, err := p.bot.SendRichMessage(context.WithoutCancel(p.ctx), &tgb.SendRichMessageParams{
+		ChatID:          p.sent.Chat.ID,
+		MessageThreadID: p.msg.MessageThreadID,
+		RichMessage:     models.InputRichMessage{Markdown: richContent(text, suffix, sources)},
+		ReplyParameters: &models.ReplyParameters{MessageID: p.msg.ID, AllowSendingWithoutReply: true},
+	})
+	if err != nil {
+		log.Println("Failed to send rich message:", err)
+		return false
+	}
+	deleteMessage(p.bot, p.sent)
+	return true
+}
+
 func (p *messageProgress) Status(text string) {
+	if p.rich {
+		p.editRich(text)
+		return
+	}
 	p.edit(text)
 }
 
 func (p *messageProgress) Update(text string) {
-	if !p.streamContent || text == "" {
+	if text == "" {
+		return
+	}
+	if p.rich {
+		p.editRich(truncateRich(text))
 		return
 	}
 	p.edit(html.EscapeString(truncateForStream(text)))
@@ -200,19 +330,14 @@ func (p *messageProgress) Finish(text, suffix string, sources []searchSource) {
 		return
 	}
 
-	if !p.streamContent {
-		// ctx 可能已经超时（serverless 即将回收实例），最终内容不能再跟着它取消。
-		_, err := p.bot.SendRichMessage(context.WithoutCancel(p.ctx), &tgb.SendRichMessageParams{
-			ChatID:          p.sent.Chat.ID,
-			MessageThreadID: p.msg.MessageThreadID,
-			RichMessage:     models.InputRichMessage{Markdown: richContent(text, suffix, sources)},
-			ReplyParameters: &models.ReplyParameters{MessageID: p.msg.ID, AllowSendingWithoutReply: true},
-		})
-		if err == nil {
-			deleteMessage(p.bot, p.sent)
+	if p.wantRich {
+		if p.rich && p.editRich(richContent(text, suffix, sources)) {
 			return
 		}
-		log.Println("Failed to send rich message:", err)
+		// 富文本编辑不可用：补发一条富文本消息并删掉占位消息。
+		if p.sendRichFinal(text, suffix, sources) {
+			return
+		}
 	}
 
 	// 纯文本兜底：把最终内容编辑进占位消息。
@@ -220,7 +345,13 @@ func (p *messageProgress) Finish(text, suffix string, sources []searchSource) {
 }
 
 func (p *messageProgress) Fail(text string) {
+	// 错误文本可能带 HTML 特殊字符，统一走纯文本编辑。
 	p.edit(html.EscapeString(text))
+}
+
+// notModified 判断错误是否只是“内容没有变化”，这类错误不算失败。
+func notModified(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "message is not modified")
 }
 
 // replyText 回复一条 HTML 纯文本消息，失败时返回 nil。

@@ -10,15 +10,18 @@ import (
 	"github.com/go-telegram/bot/models"
 )
 
-// fakeBot 记录收到的调用，并可让草稿接口返回指定错误。
+// fakeBot 记录收到的调用，并可让各个接口返回指定错误。
 type fakeBot struct {
-	draftErr error
+	draftErr error // SendRichMessageDraft 的错误
+	richErr  error // SendRichMessage 的错误
+	editErr  error // EditMessageText 的错误
 
 	drafts  []*tgb.SendRichMessageDraftParams
 	sent    []*tgb.SendMessageParams
 	edits   []*tgb.EditMessageTextParams
 	deleted []*tgb.DeleteMessageParams
 	rich    []*tgb.SendRichMessageParams
+	actions []*tgb.SendChatActionParams
 
 	nextID int
 }
@@ -31,6 +34,9 @@ func (b *fakeBot) SendMessage(_ context.Context, p *tgb.SendMessageParams) (*mod
 
 func (b *fakeBot) EditMessageText(_ context.Context, p *tgb.EditMessageTextParams) (*models.Message, error) {
 	b.edits = append(b.edits, p)
+	if b.editErr != nil {
+		return nil, b.editErr
+	}
 	return &models.Message{ID: p.MessageID, Chat: models.Chat{ID: chatIDOf(p.ChatID)}}, nil
 }
 
@@ -41,7 +47,11 @@ func (b *fakeBot) DeleteMessage(_ context.Context, p *tgb.DeleteMessageParams) (
 
 func (b *fakeBot) SendRichMessage(_ context.Context, p *tgb.SendRichMessageParams) (*models.Message, error) {
 	b.rich = append(b.rich, p)
-	return &models.Message{ID: 2000, Chat: models.Chat{ID: chatIDOf(p.ChatID)}}, nil
+	if b.richErr != nil {
+		return nil, b.richErr
+	}
+	b.nextID++
+	return &models.Message{ID: 2000 + b.nextID, Chat: models.Chat{ID: chatIDOf(p.ChatID)}}, nil
 }
 
 func (b *fakeBot) SendRichMessageDraft(_ context.Context, p *tgb.SendRichMessageDraftParams) (bool, error) {
@@ -49,6 +59,11 @@ func (b *fakeBot) SendRichMessageDraft(_ context.Context, p *tgb.SendRichMessage
 	if b.draftErr != nil {
 		return false, b.draftErr
 	}
+	return true, nil
+}
+
+func (b *fakeBot) SendChatAction(_ context.Context, p *tgb.SendChatActionParams) (bool, error) {
+	b.actions = append(b.actions, p)
 	return true, nil
 }
 
@@ -66,6 +81,10 @@ func chatIDOf(v any) int64 {
 
 func privateMessage() *models.Message {
 	return &models.Message{ID: 7, Chat: models.Chat{ID: 42, Type: models.ChatTypePrivate}}
+}
+
+func groupMessage() *models.Message {
+	return &models.Message{ID: 7, Chat: models.Chat{ID: -42, Type: models.ChatTypeGroup}}
 }
 
 func TestProgressUsesDraftInPrivateChat(t *testing.T) {
@@ -111,35 +130,118 @@ func TestProgressDegradesWhenDraftUnavailable(t *testing.T) {
 	}
 }
 
-func TestProgressInGroupSendsRichAndDropsPlaceholder(t *testing.T) {
+func TestProgressStreamsRichInGroup(t *testing.T) {
 	useEnvConfig(t)
 	t.Setenv("AI_RICH_MESSAGES", "")
 
 	bot := &fakeBot{}
-	msg := &models.Message{ID: 7, Chat: models.Chat{ID: -42, Type: models.ChatTypeGroup}}
-
-	prog := newAIProgress(context.Background(), bot, msg, "思考中…")
+	prog := newAIProgress(context.Background(), bot, groupMessage(), "思考中…")
 	if _, ok := prog.(*messageProgress); !ok {
 		t.Fatalf("newAIProgress() = %T, want *messageProgress", prog)
 	}
-	if len(bot.sent) != 1 {
-		t.Fatalf("sent = %d, want 1 placeholder", len(bot.sent))
+	if len(bot.rich) != 1 || bot.rich[0].RichMessage.Markdown != "思考中…" {
+		t.Fatalf("rich placeholder = %+v, want %q", bot.rich, "思考中…")
+	}
+	if len(bot.sent) != 0 {
+		t.Errorf("plain placeholder should stay unused: sent=%d", len(bot.sent))
 	}
 
-	prog.Update("hello")
-	if len(bot.edits) != 0 {
-		t.Errorf("group progress should not stream content into the placeholder: edits=%d", len(bot.edits))
+	prog.Update("**hi**")
+	if len(bot.edits) != 1 || bot.edits[0].RichMessage == nil || bot.edits[0].RichMessage.Markdown != "**hi**" {
+		t.Fatalf("edits = %+v, want one rich edit %q", bot.edits, "**hi**")
 	}
 
-	prog.Finish("**hi**", "", []searchSource{{Title: "T", URL: "https://example.com"}})
+	prog.Finish("**hi**", "", nil)
 
+	// 最终内容只是又一次 rich edit，不该补发消息或删除占位。
 	if len(bot.rich) != 1 {
-		t.Fatalf("rich messages = %d, want 1", len(bot.rich))
+		t.Errorf("rich sends = %d, want 1 (placeholder only)", len(bot.rich))
 	}
-	if want := "**hi**\n\n---\n来源：\n[1] [T](https://example.com)"; bot.rich[0].RichMessage.Markdown != want {
-		t.Errorf("rich markdown = %q, want %q", bot.rich[0].RichMessage.Markdown, want)
+	if len(bot.deleted) != 0 {
+		t.Errorf("placeholder deletions = %d, want 0", len(bot.deleted))
+	}
+	last := bot.edits[len(bot.edits)-1]
+	if last.RichMessage == nil || last.RichMessage.Markdown != "**hi**" {
+		t.Errorf("final rich markdown = %+v, want %q", last.RichMessage, "**hi**")
+	}
+}
+
+func TestProgressSkipsRejectedRichEdits(t *testing.T) {
+	useEnvConfig(t)
+	t.Setenv("AI_RICH_MESSAGES", "")
+
+	bot := &fakeBot{editErr: fmt.Errorf("edit: %w", tgb.ErrorBadRequest)}
+	prog := newAIProgress(context.Background(), bot, groupMessage(), "思考中…")
+
+	// 半截 Markdown 被拒时跳过这一帧，连续 maxRichEditFails 次后降级为纯文本。
+	for i := 0; i < maxRichEditFails; i++ {
+		prog.Update("**hi")
+	}
+	for i, e := range bot.edits {
+		if e.RichMessage == nil {
+			t.Fatalf("edit %d = %+v, want rich edit before degrade", i, e)
+		}
+	}
+
+	prog.Update("**hi")
+	last := bot.edits[len(bot.edits)-1]
+	if last.RichMessage != nil {
+		t.Errorf("edit after degrade = %+v, want plain edit", last)
+	}
+	if last.Text != "**hi" {
+		t.Errorf("plain edit text = %q, want %q", last.Text, "**hi")
+	}
+}
+
+func TestProgressFinishesWithRichSendWhenEditFails(t *testing.T) {
+	useEnvConfig(t)
+	t.Setenv("AI_RICH_MESSAGES", "")
+
+	bot := &fakeBot{editErr: fmt.Errorf("edit: %w", tgb.ErrorBadRequest)}
+	prog := newAIProgress(context.Background(), bot, groupMessage(), "思考中…")
+
+	prog.Finish("hi", "", nil)
+
+	if len(bot.rich) != 2 {
+		t.Fatalf("rich sends = %d, want 2 (placeholder + final)", len(bot.rich))
 	}
 	if len(bot.deleted) != 1 {
 		t.Errorf("placeholder deletions = %d, want 1", len(bot.deleted))
 	}
+}
+
+func TestProgressFallsBackToPlainPlaceholder(t *testing.T) {
+	useEnvConfig(t)
+	t.Setenv("AI_RICH_MESSAGES", "")
+
+	bot := &fakeBot{richErr: fmt.Errorf("send: %w", tgb.ErrorBadRequest)}
+	prog := newAIProgress(context.Background(), bot, groupMessage(), "思考中…")
+
+	if len(bot.sent) != 1 || bot.sent[0].Text != "思考中…" {
+		t.Fatalf("sent = %+v, want one plain placeholder", bot.sent)
+	}
+
+	prog.Update("hi")
+	if len(bot.edits) != 1 || bot.edits[0].Text != "hi" {
+		t.Fatalf("edits = %+v, want one plain edit %q", bot.edits, "hi")
+	}
+}
+
+func TestStartTypingOnlyInGroups(t *testing.T) {
+	bot := &fakeBot{}
+
+	stop := startTyping(context.Background(), bot, privateMessage())
+	stop()
+	if len(bot.actions) != 0 {
+		t.Errorf("private chat typing actions = %d, want 0", len(bot.actions))
+	}
+
+	stop = startTyping(context.Background(), bot, groupMessage())
+	if len(bot.actions) != 1 || bot.actions[0].Action != models.ChatActionTyping {
+		t.Fatalf("actions = %+v, want one typing action", bot.actions)
+	}
+
+	// 停止函数可重复调用。
+	stop()
+	stop()
 }

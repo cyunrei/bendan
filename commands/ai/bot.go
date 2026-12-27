@@ -16,6 +16,7 @@ type Bot interface {
 	DeleteMessage(ctx context.Context, params *tgb.DeleteMessageParams) (bool, error)
 	SendRichMessage(ctx context.Context, params *tgb.SendRichMessageParams) (*models.Message, error)
 	SendRichMessageDraft(ctx context.Context, params *tgb.SendRichMessageDraftParams) (bool, error)
+	SendChatAction(ctx context.Context, params *tgb.SendChatActionParams) (bool, error)
 	GetFile(ctx context.Context, params *tgb.GetFileParams) (*models.File, error)
 	FileDownloadLink(f *models.File) string
 }
