@@ -1,8 +1,11 @@
 package ai
 
 import (
+	"context"
 	"reflect"
 	"testing"
+
+	"github.com/sxyazi/bendan/llm"
 )
 
 // useEnvConfig 让 utils.Config 从环境变量读取配置（等同 Vercel 环境），
@@ -98,15 +101,19 @@ func TestAIConfig(t *testing.T) {
 
 func TestAICfgRegex(t *testing.T) {
 	tests := []struct {
-		text string
-		name string
-		ok   bool
+		text  string
+		arg   string
+		value string
+		ok    bool
 	}{
 		{text: "/aicfg", ok: true},
 		{text: "/AICFG", ok: true},
 		{text: "/aicfg@some_bot", ok: true},
-		{text: "/aicfg xiaomi", name: "xiaomi", ok: true},
-		{text: "/aicfg  xiaomi  ", name: "xiaomi", ok: true},
+		{text: "/aicfg xiaomi", arg: "xiaomi", ok: true},
+		{text: "/aicfg  xiaomi  ", arg: "xiaomi", ok: true},
+		{text: "/aicfg effort", arg: "effort", ok: true},
+		{text: "/aicfg effort high", arg: "effort", value: "high", ok: true},
+		{text: "/aicfg effort  HIGH ", arg: "effort", value: "HIGH", ok: true},
 		{text: "/aicfgfoo", ok: false},
 		{text: "/ai xiaomi", ok: false},
 		{text: "aicfg", ok: false},
@@ -114,12 +121,76 @@ func TestAICfgRegex(t *testing.T) {
 
 	for _, tt := range tests {
 		m := reAICfg.FindStringSubmatch(tt.text)
-		if got := len(m) >= 2; got != tt.ok {
+		if got := len(m) >= 3; got != tt.ok {
 			t.Errorf("reAICfg match %q = %v, want %v", tt.text, got, tt.ok)
 			continue
 		}
-		if tt.ok && m[1] != tt.name {
-			t.Errorf("reAICfg name of %q = %q, want %q", tt.text, m[1], tt.name)
+		if !tt.ok {
+			continue
 		}
+		if m[1] != tt.arg || m[2] != tt.value {
+			t.Errorf("reAICfg %q = (%q, %q), want (%q, %q)", tt.text, m[1], m[2], tt.arg, tt.value)
+		}
+	}
+}
+
+// fakeProvider 只用来验证 effort 决策，不发起任何请求。
+type fakeProvider struct {
+	effort bool
+}
+
+func (fakeProvider) Name() string { return "fake" }
+
+func (fakeProvider) Generate(context.Context, llm.Request) (string, error) { return "", nil }
+
+func (fakeProvider) Stream(context.Context, llm.Request, func(string)) error { return nil }
+
+func (fakeProvider) SupportsImage(string) bool { return false }
+
+func (p fakeProvider) SupportsEffort(string) bool { return p.effort }
+
+func TestNormalizeEffort(t *testing.T) {
+	tests := map[string]string{
+		"auto":    effortAuto,
+		"OFF":     effortOff,
+		" low ":   llm.EffortLow,
+		"minimal": llm.EffortMinimal,
+		"medium":  llm.EffortMedium,
+		"high":    llm.EffortHigh,
+		"ultra":   "",
+		"":        "",
+	}
+
+	for in, want := range tests {
+		if got := normalizeEffort(in); got != want {
+			t.Errorf("normalizeEffort(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestEffortFor(t *testing.T) {
+	supported := &aiEntry{name: "x", model: "m", provider: fakeProvider{effort: true}}
+	unsupported := &aiEntry{name: "x", model: "m", provider: fakeProvider{}}
+
+	tests := []struct {
+		name  string
+		entry *aiEntry
+		pref  string
+		want  string
+	}{
+		{name: "未设置按 auto", entry: supported, want: llm.EffortLow},
+		{name: "auto", entry: supported, pref: effortAuto, want: llm.EffortLow},
+		{name: "off", entry: supported, pref: effortOff},
+		{name: "显式档位", entry: supported, pref: llm.EffortHigh, want: llm.EffortHigh},
+		{name: "模型不支持", entry: unsupported, pref: llm.EffortHigh},
+		{name: "provider 未配置", entry: &aiEntry{name: "x"}, pref: llm.EffortHigh},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := effortFor(tt.entry, tt.pref); got != tt.want {
+				t.Errorf("effortFor(%v, %q) = %q, want %q", tt.entry, tt.pref, got, tt.want)
+			}
+		})
 	}
 }

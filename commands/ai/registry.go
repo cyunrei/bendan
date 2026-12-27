@@ -79,6 +79,15 @@ func aiConfig(name, key string) string {
 	return ""
 }
 
+// truthy 判断配置值是否表示开启。
+func truthy(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
 func loadAIRegistry() *aiRegistry {
 	aiRegistryOnce.Do(func() {
 		reg := &aiRegistry{entries: make(map[string]*aiEntry)}
@@ -99,9 +108,10 @@ func loadAIRegistry() *aiRegistry {
 			if apiKey == "" {
 				entry.err = fmt.Errorf("AI_%s_API_KEY 未配置", strings.ToUpper(name))
 			} else if p, err := llm.New(llm.Options{
-				Name:    name,
-				APIKey:  apiKey,
-				BaseURL: aiConfig(name, "base_url"),
+				Name:        name,
+				APIKey:      apiKey,
+				BaseURL:     aiConfig(name, "base_url"),
+				ForceEffort: truthy(aiConfig(name, "force_effort")),
 			}); err != nil {
 				entry.err = err
 				log.Println("AI provider", name, "initialization failed:", err)
@@ -128,19 +138,31 @@ func (r *aiRegistry) get(name string) (*aiEntry, bool) {
 	return entry, ok
 }
 
-// resolve 返回该用户应使用的 provider：优先用户偏好（MongoDB），否则默认（列表第一个）。
-func (r *aiRegistry) resolve(userID int64) *aiEntry {
+// resolve 返回该用户应使用的 provider 与 effort 偏好：
+// provider 优先用户偏好（MongoDB），否则默认（列表第一个）；effort 为空表示 auto。
+func (r *aiRegistry) resolve(userID int64) (*aiEntry, string) {
 	if userID != 0 {
 		if u, err := db.GetAIUser(userID); err != nil {
 			log.Println("Failed to read AI user preference:", err)
-		} else if u != nil && strings.TrimSpace(u.Provider) != "" {
-			if entry, ok := r.get(u.Provider); ok {
-				return entry
+		} else if u != nil {
+			effort := strings.ToLower(strings.TrimSpace(u.Effort))
+			if strings.TrimSpace(u.Provider) != "" {
+				if entry, ok := r.get(u.Provider); ok {
+					return entry, effort
+				}
+				log.Printf("AI provider %q of user %d is not configured, falling back to default", u.Provider, userID)
 			}
-			log.Printf("AI provider %q of user %d is not configured, falling back to default", u.Provider, userID)
+			if effort != "" {
+				return r.defaultEntry(), effort
+			}
 		}
 	}
 
+	return r.defaultEntry(), ""
+}
+
+// defaultEntry 返回列表里的第一个 provider。
+func (r *aiRegistry) defaultEntry() *aiEntry {
 	if len(r.order) == 0 {
 		return &aiEntry{name: llm.ProviderGoogle, err: errors.New("AI_PROVIDERS 未配置")}
 	}

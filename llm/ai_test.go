@@ -1,6 +1,10 @@
 package llm
 
-import "testing"
+import (
+	"testing"
+
+	"google.golang.org/genai"
+)
 
 func TestNormalizeAndIsGoogle(t *testing.T) {
 	if got := Normalize("  OpenAI "); got != "openai" {
@@ -50,6 +54,44 @@ func TestGoogleSupportsImage(t *testing.T) {
 	for model, want := range tests {
 		if got := p.SupportsImage(model); got != want {
 			t.Errorf("SupportsImage(%q) = %v, want %v", model, got, want)
+		}
+	}
+}
+
+func TestGoogleSupportsEffort(t *testing.T) {
+	p := &googleProvider{name: "google"}
+	forced := &googleProvider{name: "google", forceEffort: true}
+
+	tests := map[string]bool{
+		"gemini-3.5-flash": true,
+		"gemini-4-pro":     true,
+		"gemini-2.5-pro":   false,
+		"gemma-4-31b-it":   false,
+		"":                 false,
+	}
+	for model, want := range tests {
+		if got := p.SupportsEffort(model); got != want {
+			t.Errorf("SupportsEffort(%q) = %v, want %v", model, got, want)
+		}
+	}
+
+	if !forced.SupportsEffort("gemini-2.5-pro") {
+		t.Error("forceEffort should enable any model")
+	}
+}
+
+func TestThinkingLevel(t *testing.T) {
+	tests := map[string]genai.ThinkingLevel{
+		"minimal": genai.ThinkingLevelMinimal,
+		"LOW":     genai.ThinkingLevelLow,
+		"medium":  genai.ThinkingLevelMedium,
+		" high ":  genai.ThinkingLevelHigh,
+		"ultra":   "",
+		"":        "",
+	}
+	for effort, want := range tests {
+		if got := thinkingLevel(effort); got != want {
+			t.Errorf("thinkingLevel(%q) = %q, want %q", effort, got, want)
 		}
 	}
 }

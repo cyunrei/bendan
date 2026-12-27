@@ -19,8 +19,8 @@
 - 直接发送或回复 `是不是…`、`有没有…`、`会不会…`、`能不能…`、`…行不行`、`这么有…`，Bot 半随机地回复一个内容
 - 直接发送或回复 `/ai <问题>`，Bot 调用 AI 回答；引用一条消息后发送 `/ai <指令>`（如 `总结`、`翻译成英文`），Bot 将被引用消息与指令一起交给 AI 处理
 - 直接发送或回复 `/aiws <问题>`：Bot 先把问题提炼成最佳搜索关键词，再通过 Tavily 联网检索 5 条结果，然后交给 AI 总结并附引用编号（`[1][2]`）；回复末尾列出来源链接（需要配置 `ai_search_api_key`）。引用消息后的 `/aiws` 同 `/ai`，会把被引用消息一起带去用于关键词提炼
-- `/ai`、`/aiws` 的回复使用 Telegram Rich Messages 渲染 Markdown（标题、列表、表格、代码块等）；私聊会边生成边预览草稿，群组与频道只在生成结束后发送最终内容。富文本不可用或解析失败时自动退回纯文本，也可配置 `ai_rich_messages` 整体关闭
-- 直接发送 `/aicfg`，Bot 回复当前使用的 AI provider 与可用列表；发送 `/aicfg <provider>` 切换自己使用的 provider（保存在 MongoDB，需要配置 `db_uri`）
+- `/ai`、`/aiws` 的回复使用 Telegram Rich Messages 渲染 Markdown（标题、列表、表格、代码块等），并实时流式刷新：私聊用草稿边生成边预览，群组与频道用富文本编辑刷新占位消息（同时显示“正在输入”）。单帧解析失败会跳过这一帧，连续失败则自动退回纯文本；也可配置 `ai_rich_messages` 整体关闭
+- 直接发送 `/aicfg`，Bot 回复当前使用的 AI provider、effort 与可用列表；发送 `/aicfg <provider>` 切换自己使用的 provider；发送 `/aicfg effort <auto|off|minimal|low|medium|high>` 设置推理强度（默认 `auto`：模型支持时用 `low`，不支持则不发送）。两者都保存在 MongoDB，需要配置 `db_uri`
 
 ## 部署到 Vercel
 
@@ -41,6 +41,7 @@
 - `AI_<NAME>_BASE_URL`：（可选）OpenAI 兼容端点地址，如 `https://api.openai.com/v1`。仅非 `google` 的 provider 需要，不配置则使用 OpenAI 官方地址
 - `AI_<NAME>_MODEL`：该 provider 使用的模型。`google` 不配置时默认 `gemini-3.5-flash`；其他 provider 必须显式配置
 - `AI_<NAME>_VISION_MODEL`：（可选）主模型不支持图片输入时，用于预先分析图片的模型。`google` 不配置时默认 `gemma-4-31b-it`；其他 provider 不配置则直接把图片交给主模型
+- `AI_<NAME>_FORCE_EFFORT`：（可选）设为 `true` / `1` / `yes` / `on` 时，即使模型不在已知支持列表里也发送推理强度参数，用于第三方推理模型（如 deepseek-reasoner）。默认只对 o1/o3/o4/gpt-5/gpt-6 与 gemini-3/4 发送
 - `AI_API_KEY` / `AI_MODEL` / `AI_VISION_MODEL`：（兼容旧配置）仅对 `google` 生效。Google AI Studio 的 API Key 可在 https://aistudio.google.com/app/apikey 申请
 - `AI_SEARCH_API_KEY`：（可选）Tavily Search 的 API Key，用于 `/ai` 命令联网检索。配置后 Bot 会先调用 Tavily 搜索 5 条结果再交给 AI 总结，并在回复末尾附上来源链接。不配置则不启用搜索。申请地址 https://tavily.com
 - `AI_RICH_MESSAGES`：（可选）是否用 Telegram Rich Messages 渲染 `/ai`、`/aiws` 的回复，默认开启。设为 `false` / `0` / `off` / `no` 时退回纯文本输出（AI 也不会再使用 Markdown 排版）
@@ -85,6 +86,7 @@ Telegram 只等待约 60 秒，超时或非 2xx 都会重投同一个 update；�
   "ai_xiaomi_api_key": "小米的 API Key",
   "ai_xiaomi_base_url": "小米的 OpenAI 兼容端点，如 https://…/v1",
   "ai_xiaomi_model": "mimo-…（非 google 的 provider 必须配置模型）",
+  "ai_xiaomi_force_effort": "true（可选；对第三方推理模型强制发送推理强度参数）",
   "ai_search_api_key": "Tavily Search 的 API Key（可选；不配置则 /aiws 不联网）",
   "ai_rich_messages": "false（可选；关闭后 /ai、/aiws 的回复退回纯文本）"
 }
@@ -98,7 +100,7 @@ Telegram 只等待约 60 秒，超时或非 2xx 都会重投同一个 update；�
 
 因此需要将由 Bot 置顶的消息存储下来，但也仅存储了 `(置顶消息ID, 群组ID, 置顶时间)` 用于取消老的消息置顶，该 Bot **_不会存储任何与消息内容有关的信息_**。
 
-使用 `/aicfg <provider>` 时，会额外存储 `(用户ID, provider 名, 更新时间)`，仅用于记住你选择的 AI provider。
+使用 `/aicfg <provider>` 与 `/aicfg effort <值>` 时，会额外存储 `(用户ID, provider 名, effort, 更新时间)`，仅用于记住你选择的 AI provider 与推理强度。
 
 ## License
 

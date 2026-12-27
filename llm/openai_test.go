@@ -13,16 +13,21 @@ import (
 )
 
 func newTestOpenAI(t *testing.T, handler http.HandlerFunc) Provider {
+	return newTestOpenAIWith(t, false, handler)
+}
+
+func newTestOpenAIWith(t *testing.T, forceEffort bool, handler http.HandlerFunc) Provider {
 	t.Helper()
 
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 
 	p, err := New(Options{
-		Name:       "openai",
-		APIKey:     "test-key",
-		BaseURL:    srv.URL,
-		HTTPClient: srv.Client(),
+		Name:        "openai",
+		APIKey:      "test-key",
+		BaseURL:     srv.URL,
+		HTTPClient:  srv.Client(),
+		ForceEffort: forceEffort,
 	})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
@@ -214,6 +219,67 @@ func TestOpenAIParams(t *testing.T) {
 				t.Errorf("temperature present = %v, want %v", ok, tt.wantTemperature)
 			}
 		})
+	}
+}
+
+func TestOpenAIEffort(t *testing.T) {
+	tests := []struct {
+		name   string
+		model  string
+		effort string
+		force  bool
+		want   string
+	}{
+		{name: "推理模型发送", model: "o3-mini", effort: "high", want: "high"},
+		{name: "gpt-5 发送", model: "gpt-5-mini", effort: "medium", want: "medium"},
+		{name: "普通模型不发送", model: "gpt-4o-mini", effort: "high"},
+		{name: "未知档位不发送", model: "o3-mini", effort: "ultra"},
+		{name: "留空不发送", model: "o3-mini"},
+		{name: "gpt-6 minimal 退回 low", model: "gpt-6-sol", effort: "minimal", want: "low"},
+		{name: "强制开启", model: "deepseek-reasoner", effort: "low", force: true, want: "low"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var body map[string]any
+			p := newTestOpenAIWith(t, tt.force, captureBody(t, &body))
+
+			if _, err := p.Generate(context.Background(), Request{
+				Model:  tt.model,
+				Prompt: "hi",
+				Effort: tt.effort,
+			}); err != nil {
+				t.Fatalf("Generate() error = %v", err)
+			}
+
+			got, ok := body["reasoning_effort"].(string)
+			if ok != (tt.want != "") || (ok && got != tt.want) {
+				t.Errorf("reasoning_effort = %v, want %q", body["reasoning_effort"], tt.want)
+			}
+		})
+	}
+}
+
+func TestOpenAISupportsEffort(t *testing.T) {
+	p := &openAIProvider{name: "openai"}
+	forced := &openAIProvider{name: "openai", forceEffort: true}
+
+	tests := map[string]bool{
+		"o3-mini":           true,
+		"gpt-5-mini":        true,
+		"gpt-6-sol":         true,
+		"gpt-4o-mini":       false,
+		"deepseek-reasoner": false,
+		"":                  false,
+	}
+	for model, want := range tests {
+		if got := p.SupportsEffort(model); got != want {
+			t.Errorf("SupportsEffort(%q) = %v, want %v", model, got, want)
+		}
+	}
+
+	if !forced.SupportsEffort("deepseek-reasoner") {
+		t.Error("forceEffort should enable any model")
 	}
 }
 

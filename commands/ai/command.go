@@ -20,7 +20,51 @@ const (
 
 	// markdownPrompt 用于最终回答：允许 Markdown，由 Telegram Rich Messages 渲染。
 	markdownPrompt = "使用 Markdown 排版回答，按需使用标题、列表、表格、代码块与引用，禁止使用 HTML 标签与表情符号："
+
+	// effortAuto 让 bot 按模型能力自动决定：支持则 low，不支持则不发送。
+	effortAuto = "auto"
+	// effortOff 永不发送推理强度。
+	effortOff = "off"
 )
+
+// effortOptions 是 /aicfg effort 允许的取值。
+var effortOptions = []string{effortAuto, effortOff, llm.EffortMinimal, llm.EffortLow, llm.EffortMedium, llm.EffortHigh}
+
+// normalizeEffort 归一化用户输入的 effort，未知取值返回空串。
+func normalizeEffort(s string) string {
+	v := strings.ToLower(strings.TrimSpace(s))
+	for _, o := range effortOptions {
+		if v == o {
+			return v
+		}
+	}
+	return ""
+}
+
+// effortDisplay 把空偏好显示成 auto。
+func effortDisplay(pref string) string {
+	if pref == "" {
+		return effortAuto
+	}
+	return pref
+}
+
+// effortFor 返回最终回答应使用的 effort；空串表示不发送。
+//
+// 模型不支持推理强度参数时一律不发送，避免给普通模型传参导致 400。
+func effortFor(entry *aiEntry, pref string) string {
+	if entry == nil || entry.provider == nil || !entry.provider.SupportsEffort(entry.model) {
+		return ""
+	}
+	switch pref {
+	case effortOff:
+		return ""
+	case "", effortAuto:
+		return llm.EffortLow
+	default:
+		return pref
+	}
+}
 
 // answerSystemPrompt 返回最终回答使用的 system prompt。
 //
@@ -33,7 +77,7 @@ func answerSystemPrompt() string {
 }
 
 var reAI = regexp.MustCompile(`(?mi)^/ai(ws)?(?:@\w+)?(?:\s+([\s\S]+)|$)`)
-var reAICfg = regexp.MustCompile(`(?mi)^/aicfg(?:@\w+)?(?:\s+(\S+))?\s*$`)
+var reAICfg = regexp.MustCompile(`(?mi)^/aicfg(?:@\w+)?(?:\s+(\S+)(?:\s+(\S+))?)?\s*$`)
 
 func aiUserID(msg *models.Message) int64 {
 	if msg == nil || msg.From == nil {
@@ -106,7 +150,10 @@ func runAI(ctx context.Context, bot Bot, msg *models.Message, query string, with
 		return true
 	}
 
-	entry := loadAIRegistry().resolve(aiUserID(msg))
+	stopTyping := startTyping(ctx, bot, msg)
+	defer stopTyping()
+
+	entry, effortPref := loadAIRegistry().resolve(aiUserID(msg))
 	if err := entry.check(); err != nil {
 		prog.Fail(err.Error())
 		return true
@@ -187,6 +234,7 @@ func runAI(ctx context.Context, bot Bot, msg *models.Message, query string, with
 		Prompt:    query,
 		Image:     passImg,
 		ImageMIME: passMime,
+		Effort:    effortFor(entry, effortPref),
 	}, sources)
 	return true
 }
@@ -261,44 +309,76 @@ func streamAI(ctx context.Context, prog aiProgress, entry *aiEntry, req llm.Requ
 
 // HandleCfg 触发方式：
 //
-//	/aicfg              查看当前使用的 provider 与可用列表
-//	/aicfg <provider>   切换当前用户使用的 provider（保存在 MongoDB）
+//	/aicfg                    查看当前使用的 provider、effort 与可用列表
+//	/aicfg <provider>         切换当前用户使用的 provider（保存在 MongoDB）
+//	/aicfg effort             查看当前 effort 与可选值
+//	/aicfg effort <值>        设置当前用户的 effort（保存在 MongoDB）
 func HandleCfg(bot Bot, msg *models.Message) bool {
 	m := reAICfg.FindStringSubmatch(msg.Text)
-	if len(m) < 2 {
+	if len(m) < 3 {
 		return false
 	}
 
 	reg := loadAIRegistry()
 	userID := aiUserID(msg)
+	entry, effortPref := reg.resolve(userID)
 
-	name := strings.TrimSpace(m[1])
-	if name == "" {
-		replyText(bot, msg, aiProvidersText(reg, reg.resolve(userID).name))
+	arg := strings.ToLower(strings.TrimSpace(m[1]))
+	value := strings.ToLower(strings.TrimSpace(m[2]))
+
+	switch {
+	case arg == "":
+		replyText(bot, msg, aiProvidersText(reg, entry.name, effortPref))
+		return true
+
+	case arg == "effort":
+		if value == "" {
+			replyText(bot, msg, aiEffortText(entry, effortPref))
+			return true
+		}
+		if normalizeEffort(value) == "" {
+			replyText(bot, msg, "未知的 effort：<code>"+html.EscapeString(value)+"</code>\n\n"+aiEffortText(entry, effortPref))
+			return true
+		}
+		if userID == 0 {
+			replyText(bot, msg, "无法识别用户身份，未保存")
+			return true
+		}
+		if err := db.SetAIUserEffort(userID, value); err != nil {
+			replyText(bot, msg, "保存失败（需要配置 db_uri）："+html.EscapeString(err.Error()))
+			return true
+		}
+
+		replyText(bot, msg, "已设置 effort：<code>"+html.EscapeString(value)+"</code>")
+		return true
+
+	case value != "":
+		replyText(bot, msg, "用法：<code>/aicfg &lt;provider&gt;</code> 或 <code>/aicfg effort &lt;"+strings.Join(effortOptions, "|")+"&gt;</code>")
 		return true
 	}
 
-	entry, ok := reg.get(name)
+	target, ok := reg.get(arg)
 	if !ok {
-		replyText(bot, msg, "未知的 provider：<code>"+html.EscapeString(name)+"</code>\n\n"+aiProvidersText(reg, reg.resolve(userID).name))
+		replyText(bot, msg, "未知的 provider：<code>"+html.EscapeString(arg)+"</code>\n\n"+aiProvidersText(reg, entry.name, effortPref))
 		return true
 	}
 	if userID == 0 {
 		replyText(bot, msg, "无法识别用户身份，未保存")
 		return true
 	}
-	if err := db.SetAIUserProvider(userID, entry.name); err != nil {
+	if err := db.SetAIUserProvider(userID, target.name); err != nil {
 		replyText(bot, msg, "保存失败（需要配置 db_uri）："+html.EscapeString(err.Error()))
 		return true
 	}
 
-	replyText(bot, msg, "已切换到 <code>"+html.EscapeString(entry.name)+"</code>")
+	replyText(bot, msg, "已切换到 <code>"+html.EscapeString(target.name)+"</code>")
 	return true
 }
 
-func aiProvidersText(reg *aiRegistry, current string) string {
+func aiProvidersText(reg *aiRegistry, current, effort string) string {
 	var sb strings.Builder
 	sb.WriteString("当前 provider：<code>" + html.EscapeString(current) + "</code>\n")
+	sb.WriteString("当前 effort：<code>" + html.EscapeString(effortDisplay(effort)) + "</code>\n")
 	sb.WriteString("可用 provider：\n")
 
 	for i, name := range reg.names() {
@@ -316,6 +396,28 @@ func aiProvidersText(reg *aiRegistry, current string) string {
 		sb.WriteString(line + "\n")
 	}
 
-	sb.WriteString("\n用法：<code>/aicfg &lt;provider&gt;</code> 切换")
+	sb.WriteString("\n用法：<code>/aicfg &lt;provider&gt;</code> 切换 provider；<code>/aicfg effort &lt;" + strings.Join(effortOptions, "|") + "&gt;</code> 设置推理强度")
+	return sb.String()
+}
+
+func aiEffortText(entry *aiEntry, effort string) string {
+	current := effortDisplay(effort)
+
+	var sb strings.Builder
+	sb.WriteString("当前 effort：<code>" + html.EscapeString(current) + "</code>\n")
+	sb.WriteString("可选值：\n")
+	for _, o := range effortOptions {
+		line := "• <code>" + o + "</code>"
+		if o == current {
+			line += " ✓"
+		}
+		sb.WriteString(line + "\n")
+	}
+
+	if entry != nil && entry.provider != nil && !entry.provider.SupportsEffort(entry.model) {
+		sb.WriteString("\n注意：当前模型 <code>" + html.EscapeString(entry.model) + "</code> 不支持推理强度参数，设置后不会生效。\n")
+	}
+
+	sb.WriteString("\n用法：<code>/aicfg effort &lt;" + strings.Join(effortOptions, "|") + "&gt;</code>")
 	return sb.String()
 }

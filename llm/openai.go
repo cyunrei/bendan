@@ -12,8 +12,9 @@ import (
 )
 
 type openAIProvider struct {
-	name   string
-	client *openai.Client
+	name        string
+	client      *openai.Client
+	forceEffort bool
 }
 
 func newOpenAI(name string, opts Options) (Provider, error) {
@@ -30,7 +31,7 @@ func newOpenAI(name string, opts Options) (Provider, error) {
 		cfg.HTTPClient = NewHTTPClient()
 	}
 
-	return &openAIProvider{name: name, client: openai.NewClientWithConfig(cfg)}, nil
+	return &openAIProvider{name: name, client: openai.NewClientWithConfig(cfg), forceEffort: opts.ForceEffort}, nil
 }
 
 func (p *openAIProvider) Name() string {
@@ -97,7 +98,27 @@ func (p *openAIProvider) params(req Request) openai.ChatCompletionRequest {
 		request.Temperature = float32(*req.Temperature)
 	}
 
+	if req.Effort != "" && p.SupportsEffort(req.Model) {
+		request.ReasoningEffort = openAIEffort(req.Model, req.Effort)
+	}
+
 	return request
+}
+
+// openAIEffort 把通用档位映射成该模型接受的 reasoning_effort，未知档位返回空串。
+func openAIEffort(model, effort string) string {
+	e := strings.ToLower(strings.TrimSpace(effort))
+	switch e {
+	case EffortMinimal, EffortLow, EffortMedium, EffortHigh:
+	default:
+		return ""
+	}
+
+	// gpt-6 系列不接受 minimal（SDK 会直接校验报错），退回 low。
+	if e == EffortMinimal && strings.HasPrefix(strings.ToLower(strings.TrimSpace(model)), "gpt-6") {
+		return EffortLow
+	}
+	return e
 }
 
 func (p *openAIProvider) Generate(ctx context.Context, req Request) (string, error) {
@@ -142,6 +163,11 @@ func (p *openAIProvider) SupportsImage(model string) bool {
 		}
 	}
 	return strings.Contains(m, "-vl")
+}
+
+// SupportsEffort 返回该模型是否支持 reasoning_effort。
+func (p *openAIProvider) SupportsEffort(model string) bool {
+	return p.forceEffort || isReasoningModel(model)
 }
 
 // wrapOpenAIError 把 SDK 错误整理成可以直接展示给用户的短文本。

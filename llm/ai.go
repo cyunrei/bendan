@@ -26,6 +26,9 @@ type Request struct {
 	MaxTokens int
 	// Temperature 为采样温度，nil 表示使用服务端默认值。
 	Temperature *float64
+	// Effort 为推理强度（EffortMinimal / EffortLow / EffortMedium / EffortHigh），
+	// 留空表示不发送；模型不支持时 provider 会忽略它。
+	Effort string
 }
 
 // Provider 是与厂商无关的最小接口。
@@ -38,6 +41,8 @@ type Provider interface {
 	Stream(ctx context.Context, req Request, onDelta func(string)) error
 	// SupportsImage 返回该模型是否可以直接接收图片输入。
 	SupportsImage(model string) bool
+	// SupportsEffort 返回该模型是否支持推理强度参数。
+	SupportsEffort(model string) bool
 }
 
 // Options 为构造 Provider 所需的参数。
@@ -50,11 +55,20 @@ type Options struct {
 	BaseURL string
 	// HTTPClient 可选，留空则使用 NewHTTPClient()。
 	HTTPClient *http.Client
+	// ForceEffort 为 true 时，即使模型不在已知支持列表里也发送 Effort，
+	// 用于第三方推理模型（如 deepseek-reasoner）。
+	ForceEffort bool
 }
 
 const (
 	// ProviderGoogle 为 Google Gemini 的 provider 名称。
 	ProviderGoogle = "google"
+
+	// 推理强度档位。不同厂商的取值不同，由各 provider 自行映射。
+	EffortMinimal = "minimal"
+	EffortLow     = "low"
+	EffortMedium  = "medium"
+	EffortHigh    = "high"
 
 	defaultOpenAIBaseURL = "https://api.openai.com/v1"
 

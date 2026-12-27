@@ -53,3 +53,22 @@ func SetAIUserProvider(userID int64, provider string) error {
 	}
 	return nil
 }
+
+// SetAIUserEffort saves the reasoning effort preference of the user, creating it if absent.
+func SetAIUserEffort(userID int64, effort string) error {
+	d := Db()
+	if d == nil {
+		return errors.New("database is not available")
+	}
+
+	_, err := d.Collection(aiUsersCollection).UpdateOne(ctx,
+		bson.M{"userId": userID},
+		bson.M{"$set": bson.M{"effort": effort, "updatedAt": time.Now()}},
+		options.UpdateOne().SetUpsert(true),
+	)
+	if err != nil {
+		log.Println("SetAIUserEffort error:", err)
+		return err
+	}
+	return nil
+}
