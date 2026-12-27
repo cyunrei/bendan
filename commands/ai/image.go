@@ -37,7 +37,7 @@ func hasImage(msg *models.Message) bool {
 	return id != ""
 }
 
-func downloadImage(bot *tgb.Bot, fileID string) ([]byte, string, error) {
+func downloadImage(bot Bot, fileID string) ([]byte, string, error) {
 	if bot == nil {
 		return nil, "", errors.New("bot is not initialized")
 	}

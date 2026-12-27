@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	tgb "github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 	"github.com/sxyazi/bendan/db"
 	"github.com/sxyazi/bendan/llm"
@@ -48,7 +47,7 @@ func aiUserID(msg *models.Message) int64 {
 //	/ai <问题>            直接向 AI 提问（支持带图片或引用图片）
 //	/aiws <问题>          联网搜索后回答（支持带图片或引用图片）
 //	引用消息 + /ai <指令>  把被引用消息的文本/图片与指令一起发给 AI
-func Handle(ctx context.Context, bot *tgb.Bot, msg *models.Message) bool {
+func Handle(ctx context.Context, bot Bot, msg *models.Message) bool {
 	text := msg.Text
 	if text == "" {
 		text = msg.Caption
@@ -68,7 +67,7 @@ func Handle(ctx context.Context, bot *tgb.Bot, msg *models.Message) bool {
 	return runAI(ctx, bot, msg, query, m[1] == "ws")
 }
 
-func runAI(ctx context.Context, bot *tgb.Bot, msg *models.Message, query string, withSearch bool) bool {
+func runAI(ctx context.Context, bot Bot, msg *models.Message, query string, withSearch bool) bool {
 	query = strings.TrimSpace(query)
 	hasImg := hasImage(msg)
 	if query == "" {
@@ -264,7 +263,7 @@ func streamAI(ctx context.Context, prog aiProgress, entry *aiEntry, req llm.Requ
 //
 //	/aicfg              查看当前使用的 provider 与可用列表
 //	/aicfg <provider>   切换当前用户使用的 provider（保存在 MongoDB）
-func HandleCfg(bot *tgb.Bot, msg *models.Message) bool {
+func HandleCfg(bot Bot, msg *models.Message) bool {
 	m := reAICfg.FindStringSubmatch(msg.Text)
 	if len(m) < 2 {
 		return false

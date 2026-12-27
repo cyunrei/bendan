@@ -22,7 +22,7 @@ type aiProgress interface {
 }
 
 // newAIProgress 按会话类型选择展示方式，占位消息发送失败时返回 nil。
-func newAIProgress(ctx context.Context, bot *tgb.Bot, msg *models.Message, pending string) aiProgress {
+func newAIProgress(ctx context.Context, bot Bot, msg *models.Message, pending string) aiProgress {
 	rich := richMessagesEnabled()
 
 	// 私聊支持草稿：边生成边预览，不需要占位消息。
@@ -44,7 +44,7 @@ func newAIProgress(ctx context.Context, bot *tgb.Bot, msg *models.Message, pendi
 // 草稿只是 30 秒的临时预览，最终内容必须再发一次才会留在聊天里。
 type draftProgress struct {
 	ctx      context.Context
-	bot      *tgb.Bot
+	bot      Bot
 	msg      *models.Message
 	draftID  int
 	lastSent string
@@ -159,14 +159,14 @@ func (p *draftProgress) degrade() {
 // 为 false 时生成期间只更新状态，结束后发一条富文本并删掉占位消息。
 type messageProgress struct {
 	ctx           context.Context
-	bot           *tgb.Bot
+	bot           Bot
 	msg           *models.Message
 	sent          *models.Message
 	streamContent bool
 	lastContent   string
 }
 
-func newMessageProgress(ctx context.Context, bot *tgb.Bot, msg *models.Message, pending string, streamContent bool) *messageProgress {
+func newMessageProgress(ctx context.Context, bot Bot, msg *models.Message, pending string, streamContent bool) *messageProgress {
 	sent := replyText(bot, msg, pending)
 	if sent == nil {
 		return nil
@@ -224,7 +224,7 @@ func (p *messageProgress) Fail(text string) {
 }
 
 // replyText 回复一条 HTML 纯文本消息，失败时返回 nil。
-func replyText(bot *tgb.Bot, msg *models.Message, text string) *models.Message {
+func replyText(bot Bot, msg *models.Message, text string) *models.Message {
 	m, err := bot.SendMessage(context.Background(), &tgb.SendMessageParams{
 		ChatID:             msg.Chat.ID,
 		Text:               text,
@@ -240,7 +240,7 @@ func replyText(bot *tgb.Bot, msg *models.Message, text string) *models.Message {
 }
 
 // editText 编辑一条已发送的消息，返回是否成功。
-func editText(bot *tgb.Bot, sent *models.Message, text string) bool {
+func editText(bot Bot, sent *models.Message, text string) bool {
 	_, err := bot.EditMessageText(context.Background(), &tgb.EditMessageTextParams{
 		ChatID:             sent.Chat.ID,
 		MessageID:          sent.ID,
@@ -255,7 +255,7 @@ func editText(bot *tgb.Bot, sent *models.Message, text string) bool {
 }
 
 // deleteMessage 删除一条已发送的消息，返回是否成功。
-func deleteMessage(bot *tgb.Bot, sent *models.Message) bool {
+func deleteMessage(bot Bot, sent *models.Message) bool {
 	_, err := bot.DeleteMessage(context.Background(), &tgb.DeleteMessageParams{
 		ChatID:    sent.Chat.ID,
 		MessageID: sent.ID,
