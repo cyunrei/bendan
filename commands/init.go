@@ -20,16 +20,13 @@ var viaQuery = []func(*models.InlineQuery) bool{
 }
 
 var viaMessage = []messageHandler{
-	withoutContext(ForwardMark),
 	withoutContext(Pin),
 	withoutContext(Whoami),
 	withoutContext(Me),
-	withoutContext(Eval),
 	AI,
 	withoutContext(AICfg),
 	withoutContext(Dontworry),
 	withoutContext(Call),
-	withoutContext(Forward),
 	withoutContext(Purify),
 	withoutContext(Hush),
 	withoutContext(Mark),

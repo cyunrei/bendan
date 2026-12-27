@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"math/rand"
 	"net/http"
 	"net/url"
 	"os"
@@ -234,16 +233,6 @@ func DownloadFile(u string) (io.ReadCloser, error) {
 	}
 
 	return resp.Body, nil
-}
-
-const letterBytes = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-
-func RandString(n int) string {
-	b := make([]byte, n)
-	for i := range b {
-		b[i] = letterBytes[rand.Intn(len(letterBytes))]
-	}
-	return string(b)
 }
 
 // TruncateUTF8 截取 s 中最多 max 个 rune（按 UTF-8 字符计），不做 ellipsis 处理。

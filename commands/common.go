@@ -77,15 +77,3 @@ func RespondInlineQuery(id string, result models.InlineQueryResult) bool {
 func forwardedFromChannel(msg *models.Message) bool {
 	return msg.ForwardOrigin != nil && msg.ForwardOrigin.Type == models.MessageOriginTypeChannel
 }
-
-// forwardedFromChat 判断消息是否转发自频道或群组。
-func forwardedFromChat(msg *models.Message) bool {
-	if msg.ForwardOrigin == nil {
-		return false
-	}
-	switch msg.ForwardOrigin.Type {
-	case models.MessageOriginTypeChannel, models.MessageOriginTypeChat:
-		return true
-	}
-	return false
-}

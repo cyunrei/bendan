@@ -36,27 +36,9 @@ func Indexes() {
 		return
 	}
 
-	// Indexes for replied
-	Db().Collection("replied").Indexes().DropAll(ctx)
-	Db().Collection("replied").Indexes().CreateMany(ctx, []mongo.IndexModel{
-		{
-			Keys:    bson.D{{Key: "chatId", Value: 1}, {Key: "id", Value: 1}},
-			Options: options.Index().SetUnique(true),
-		},
-	})
-
 	// Indexes for pinned
 	Db().Collection("pinned").Indexes().DropAll(ctx)
 	Db().Collection("pinned").Indexes().CreateMany(ctx, []mongo.IndexModel{
-		{
-			Keys:    bson.D{{Key: "chatId", Value: 1}, {Key: "id", Value: 1}},
-			Options: options.Index().SetUnique(true),
-		},
-	})
-
-	// Indexes for forwarded
-	Db().Collection("forwarded").Indexes().DropAll(ctx)
-	Db().Collection("forwarded").Indexes().CreateMany(ctx, []mongo.IndexModel{
 		{
 			Keys:    bson.D{{Key: "chatId", Value: 1}, {Key: "id", Value: 1}},
 			Options: options.Index().SetUnique(true),

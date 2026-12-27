@@ -5,7 +5,6 @@ go 1.25.0
 toolchain go1.25.14
 
 require (
-	github.com/go-resty/resty/v2 v2.8.0
 	github.com/go-telegram/bot v1.32.0
 	github.com/google/uuid v1.6.0
 	github.com/sashabaranov/go-openai v1.44.0
