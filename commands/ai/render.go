@@ -91,14 +91,12 @@ func formatCitationsMarkdown(sources []searchSource) string {
 		return ""
 	}
 	var sb strings.Builder
-	sb.WriteString("\n\n---\n来源：\n")
+	// Rich Markdown 兼容 GFM，单个换行会被折叠成空格，所以用列表项保证每条来源独占一行。
+	sb.WriteString("\n\n---\n来源：\n\n")
 	for i, s := range sources {
-		if i > 0 {
-			sb.WriteString("\n")
-		}
-		fmt.Fprintf(&sb, "[%d] [%s](%s)", i+1, escapeMarkdownText(s.Title), escapeMarkdownURL(s.URL))
+		fmt.Fprintf(&sb, "- [%d] [%s](%s)\n", i+1, escapeMarkdownText(s.Title), escapeMarkdownURL(s.URL))
 	}
-	return sb.String()
+	return strings.TrimRight(sb.String(), "\n")
 }
 
 var (

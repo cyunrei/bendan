@@ -70,9 +70,9 @@ func TestFormatCitationsMarkdown(t *testing.T) {
 		{Title: "A [title]", URL: "https://example.com/a)b"},
 		{Title: "B\ntitle", URL: "https://example.com/b"},
 	})
-	want := "\n\n---\n来源：\n" +
-		`[1] [A \[title\]](https://example.com/a\)b)` + "\n" +
-		`[2] [B title](https://example.com/b)`
+	want := "\n\n---\n来源：\n\n" +
+		`- [1] [A \[title\]](https://example.com/a\)b)` + "\n" +
+		`- [2] [B title](https://example.com/b)`
 	if got != want {
 		t.Errorf("formatCitationsMarkdown() =\n%q\nwant\n%q", got, want)
 	}
@@ -98,7 +98,7 @@ func TestContentBuilders(t *testing.T) {
 	}
 
 	// 富文本路径保留 Markdown，并追加来源。
-	want := "**x**\n\n[已超时截断]\n\n---\n来源：\n[1] [T](https://example.com)"
+	want := "**x**\n\n[已超时截断]\n\n---\n来源：\n\n- [1] [T](https://example.com)"
 	if got := richContent("**x**", "\n\n[已超时截断]", sources); got != want {
 		t.Errorf("richContent() = %q, want %q", got, want)
 	}
