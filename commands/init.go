@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/go-telegram/bot/models"
+	"github.com/sxyazi/bendan/commands/ai"
 	. "github.com/sxyazi/bendan/utils"
 )
 
@@ -23,8 +24,8 @@ var viaMessage = []messageHandler{
 	withoutContext(Pin),
 	withoutContext(Whoami),
 	withoutContext(Me),
-	AI,
-	withoutContext(AICfg),
+	aiHandler,
+	withoutContext(aiCfgHandler),
 	withoutContext(Dontworry),
 	withoutContext(Call),
 	withoutContext(Purify),
@@ -34,6 +35,16 @@ var viaMessage = []messageHandler{
 	withoutContext(YesIs),
 	withoutContext(YesCan),
 	withoutContext(YesLook),
+}
+
+// aiHandler 把全局 Bot 注入 commands/ai 的入口。
+func aiHandler(ctx context.Context, msg *models.Message) bool {
+	return ai.Handle(ctx, Bot, msg)
+}
+
+// aiCfgHandler 把全局 Bot 注入 commands/ai 的入口。
+func aiCfgHandler(msg *models.Message) bool {
+	return ai.HandleCfg(Bot, msg)
 }
 
 // Handle 处理一个 update，不设截止时间（用于长轮询）。
