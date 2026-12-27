@@ -16,8 +16,8 @@ import (
 
 	tgb "github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
-	"github.com/sxyazi/bendan/ai"
 	"github.com/sxyazi/bendan/db"
+	"github.com/sxyazi/bendan/llm"
 	. "github.com/sxyazi/bendan/utils"
 )
 
@@ -56,8 +56,8 @@ type searchSource struct {
 // aiEntry 表示一个已配置的 provider。
 type aiEntry struct {
 	name        string
-	provider    ai.Provider // nil 表示未配置
-	err         error       // 未配置原因
+	provider    llm.Provider // nil 表示未配置
+	err         error        // 未配置原因
 	model       string
 	visionModel string
 }
@@ -80,7 +80,7 @@ func aiProviders() []string {
 		raw = Config("ai_provider")
 	}
 	if strings.TrimSpace(raw) == "" {
-		raw = ai.ProviderGoogle
+		raw = llm.ProviderGoogle
 	}
 
 	var names []string
@@ -90,7 +90,7 @@ func aiProviders() []string {
 		return r == ',' || r == ';' || r == ' ' || r == '\t' || r == '\n' || r == '\r' ||
 			r == '[' || r == ']' || r == '"'
 	}) {
-		name := ai.Normalize(field)
+		name := llm.Normalize(field)
 		if name == "" {
 			continue
 		}
@@ -102,7 +102,7 @@ func aiProviders() []string {
 	}
 
 	if len(names) == 0 {
-		names = []string{ai.ProviderGoogle}
+		names = []string{llm.ProviderGoogle}
 	}
 	return names
 }
@@ -114,7 +114,7 @@ func aiConfig(name, key string) string {
 	if v := Config("ai_" + name + "_" + key); v != "" {
 		return v
 	}
-	if ai.IsGoogle(name) {
+	if llm.IsGoogle(name) {
 		return Config("ai_" + key)
 	}
 	return ""
@@ -129,17 +129,17 @@ func loadAIRegistry() *aiRegistry {
 
 			entry.model = aiConfig(name, "model")
 			if entry.model == "" {
-				entry.model = ai.DefaultModel(name)
+				entry.model = llm.DefaultModel(name)
 			}
 			entry.visionModel = aiConfig(name, "vision_model")
 			if entry.visionModel == "" {
-				entry.visionModel = ai.DefaultVisionModel(name)
+				entry.visionModel = llm.DefaultVisionModel(name)
 			}
 
 			apiKey := aiConfig(name, "api_key")
 			if apiKey == "" {
 				entry.err = fmt.Errorf("AI_%s_API_KEY 未配置", strings.ToUpper(name))
-			} else if p, err := ai.New(ai.Options{
+			} else if p, err := llm.New(llm.Options{
 				Name:    name,
 				APIKey:  apiKey,
 				BaseURL: aiConfig(name, "base_url"),
@@ -165,7 +165,7 @@ func (r *aiRegistry) names() []string {
 }
 
 func (r *aiRegistry) get(name string) (*aiEntry, bool) {
-	entry, ok := r.entries[ai.Normalize(name)]
+	entry, ok := r.entries[llm.Normalize(name)]
 	return entry, ok
 }
 
@@ -183,7 +183,7 @@ func (r *aiRegistry) resolve(userID int64) *aiEntry {
 	}
 
 	if len(r.order) == 0 {
-		return &aiEntry{name: ai.ProviderGoogle, err: errors.New("AI_PROVIDERS 未配置")}
+		return &aiEntry{name: llm.ProviderGoogle, err: errors.New("AI_PROVIDERS 未配置")}
 	}
 	return r.entries[r.order[0]]
 }
@@ -268,7 +268,7 @@ func tavilySearch(query string) (string, []searchSource) {
 func reformulateQuery(ctx context.Context, entry *aiEntry, query string) string {
 	prompt := "为用户提问生成最适合联网搜索的关键词（仅返回关键词本身，不要标点、不要任何解释或前后缀）：\n\n" + query
 	temp := 0.1
-	text, err := entry.provider.Generate(ctx, ai.Request{
+	text, err := entry.provider.Generate(ctx, llm.Request{
 		Model:       entry.model,
 		System:      plainPrompt,
 		Prompt:      prompt,
@@ -347,7 +347,7 @@ func analyzeImage(ctx context.Context, entry *aiEntry, imgData []byte, mimeType 
 		prompt = "请详细观察并分析这张图片的内容，包括画面主体、场景环境、可见文字与细节特征，输出客观、详尽、准确的图片分析结果："
 	}
 
-	text, err := entry.provider.Generate(ctx, ai.Request{
+	text, err := entry.provider.Generate(ctx, llm.Request{
 		Model:     entry.visionModel,
 		System:    plainPrompt,
 		Prompt:    prompt,
@@ -502,7 +502,7 @@ func runAI(ctx context.Context, msg *models.Message, query string, withSearch bo
 		passMime = mimeType
 	}
 
-	streamAI(ctx, prog, entry, ai.Request{
+	streamAI(ctx, prog, entry, llm.Request{
 		Model:     entry.model,
 		System:    answerSystemPrompt(),
 		Prompt:    query,
@@ -512,7 +512,7 @@ func runAI(ctx context.Context, msg *models.Message, query string, withSearch bo
 	return true
 }
 
-func streamAI(ctx context.Context, prog aiProgress, entry *aiEntry, req ai.Request, sources []searchSource) {
+func streamAI(ctx context.Context, prog aiProgress, entry *aiEntry, req llm.Request, sources []searchSource) {
 	var (
 		mu       sync.Mutex
 		buf      strings.Builder

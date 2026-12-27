@@ -1,6 +1,6 @@
-// Package ai 提供与厂商无关的最小 AI 接入抽象：
+// Package llm 提供与厂商无关的最小 AI 接入抽象：
 // 同一套 Request 既可以交给 Google Gemini，也可以交给任意 OpenAI 兼容端点。
-package ai
+package llm
 
 import (
 	"context"
