@@ -25,7 +25,7 @@ var viaMessage = []messageHandler{
 	withoutContext(Whoami),
 	withoutContext(Me),
 	aiHandler,
-	withoutContext(aiCfgHandler),
+	aiCfgHandler,
 	withoutContext(Dontworry),
 	withoutContext(Call),
 	withoutContext(Purify),
@@ -43,8 +43,16 @@ func aiHandler(ctx context.Context, msg *models.Message) bool {
 }
 
 // aiCfgHandler 把全局 Bot 注入 commands/ai 的入口。
-func aiCfgHandler(msg *models.Message) bool {
-	return ai.HandleCfg(Bot, msg)
+func aiCfgHandler(ctx context.Context, msg *models.Message) bool {
+	return ai.HandleCfg(ctx, Bot, msg)
+}
+
+// messageText 返回消息的文本或图片说明，命令可能写在任一处。
+func messageText(msg *models.Message) string {
+	if msg.Text != "" {
+		return msg.Text
+	}
+	return msg.Caption
 }
 
 // Handle 处理一个 update，不设截止时间（用于长轮询）。
@@ -70,7 +78,7 @@ func HandleCtx(ctx context.Context, update *models.Update) {
 		return
 	}
 
-	if NeedToIgnore(BotUsername(), message.Text) {
+	if NeedToIgnore(BotUsername(), messageText(message)) {
 		return
 	}
 

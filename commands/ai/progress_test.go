@@ -227,6 +227,44 @@ func TestProgressFallsBackToPlainPlaceholder(t *testing.T) {
 	}
 }
 
+// 富文本占位因限流等临时错误发不出去时，只降级占位本身，结束时仍要再试一次富文本。
+func TestProgressKeepsRichIntentOnTransientPlaceholderFailure(t *testing.T) {
+	useEnvConfig(t)
+	t.Setenv("AI_RICH_MESSAGES", "")
+
+	bot := &fakeBot{richErr: fmt.Errorf("send: %w", tgb.ErrorTooManyRequests)}
+	prog := newAIProgress(context.Background(), bot, groupMessage(), "思考中…")
+
+	p, ok := prog.(*messageProgress)
+	if !ok {
+		t.Fatalf("newAIProgress() = %T, want *messageProgress", prog)
+	}
+	if p.rich {
+		t.Error("placeholder should have degraded to plain text")
+	}
+	if !p.wantRich {
+		t.Error("wantRich should stay true so the final answer is still rendered as rich text")
+	}
+	if len(bot.sent) != 1 || bot.sent[0].Text != "思考中…" {
+		t.Errorf("sent = %+v, want one plain placeholder", bot.sent)
+	}
+}
+
+// 模型什么都没返回时也要收尾，否则占位消息会永远停在“思考中…”。
+func TestProgressFinishesWhenTheModelReturnsNothing(t *testing.T) {
+	useEnvConfig(t)
+	t.Setenv("AI_RICH_MESSAGES", "false")
+
+	bot := &fakeBot{}
+	prog := newAIProgress(context.Background(), bot, groupMessage(), "思考中…")
+
+	prog.Finish("", "", nil)
+
+	if len(bot.edits) != 1 || bot.edits[0].Text != emptyReply {
+		t.Fatalf("edits = %+v, want the placeholder replaced by %q", bot.edits, emptyReply)
+	}
+}
+
 func TestStartTypingOnlyInGroups(t *testing.T) {
 	bot := &fakeBot{}
 

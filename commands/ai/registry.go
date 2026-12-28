@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -140,9 +141,9 @@ func (r *aiRegistry) get(name string) (*aiEntry, bool) {
 
 // resolve 返回该用户应使用的 provider 与 effort 偏好：
 // provider 优先用户偏好（MongoDB），否则默认（列表第一个）；effort 为空表示 auto。
-func (r *aiRegistry) resolve(userID int64) (*aiEntry, string) {
+func (r *aiRegistry) resolve(ctx context.Context, userID int64) (*aiEntry, string) {
 	if userID != 0 {
-		if u, err := db.GetAIUser(userID); err != nil {
+		if u, err := db.GetAIUser(ctx, userID); err != nil {
 			log.Println("Failed to read AI user preference:", err)
 		} else if u != nil {
 			effort := strings.ToLower(strings.TrimSpace(u.Effort))
@@ -172,10 +173,11 @@ func (r *aiRegistry) defaultEntry() *aiEntry {
 // check 返回该 provider 不可用时的原因，可用时返回 nil。
 func (e *aiEntry) check() error {
 	if e.provider == nil {
-		if e.err != nil {
-			return e.err
+		err := e.err
+		if err == nil {
+			err = fmt.Errorf("provider %s 未配置", e.name)
 		}
-		return fmt.Errorf("provider %s 未配置", e.name)
+		return err
 	}
 	if e.model == "" {
 		return fmt.Errorf("AI_%s_MODEL 未配置", strings.ToUpper(e.name))

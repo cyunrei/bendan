@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"errors"
 	"log"
 	"time"
@@ -13,13 +14,29 @@ import (
 
 const aiUsersCollection = "ai_users"
 
+// aiUserTimeout 是读写 AI 用户偏好的超时。
+//
+// 每次 /ai 都会读一次偏好，Mongo 抖动时不能让驱动默认的 30s server selection
+// timeout 把整个回复流程拖住；调用方传来的 ctx 可能没有截止时间，所以这里再套一层。
+const aiUserTimeout = 5 * time.Second
+
+func aiUserCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithTimeout(ctx, aiUserTimeout)
+}
+
 // GetAIUser returns the AI provider preference of the user,
 // (nil, nil) is returned when the user has no preference yet.
-func GetAIUser(userID int64) (*types.AIUser, error) {
+func GetAIUser(ctx context.Context, userID int64) (*types.AIUser, error) {
 	d := Db()
 	if d == nil {
 		return nil, errors.New("database is not available")
 	}
+
+	ctx, cancel := aiUserCtx(ctx)
+	defer cancel()
 
 	var record *types.AIUser
 	err := d.Collection(aiUsersCollection).
@@ -36,11 +53,14 @@ func GetAIUser(userID int64) (*types.AIUser, error) {
 }
 
 // SetAIUserProvider saves the AI provider preference of the user, creating it if absent.
-func SetAIUserProvider(userID int64, provider string) error {
+func SetAIUserProvider(ctx context.Context, userID int64, provider string) error {
 	d := Db()
 	if d == nil {
 		return errors.New("database is not available")
 	}
+
+	ctx, cancel := aiUserCtx(ctx)
+	defer cancel()
 
 	_, err := d.Collection(aiUsersCollection).UpdateOne(ctx,
 		bson.M{"userId": userID},
@@ -55,11 +75,14 @@ func SetAIUserProvider(userID int64, provider string) error {
 }
 
 // SetAIUserEffort saves the reasoning effort preference of the user, creating it if absent.
-func SetAIUserEffort(userID int64, effort string) error {
+func SetAIUserEffort(ctx context.Context, userID int64, effort string) error {
 	d := Db()
 	if d == nil {
 		return errors.New("database is not available")
 	}
+
+	ctx, cancel := aiUserCtx(ctx)
+	defer cancel()
 
 	_, err := d.Collection(aiUsersCollection).UpdateOne(ctx,
 		bson.M{"userId": userID},

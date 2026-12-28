@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -87,20 +89,43 @@ func QStashTimeout() string {
 	return "300s"
 }
 
+var (
+	configOnce sync.Once
+	configMap  map[string]json.RawMessage
+	configErr  error
+)
+
+// loadConfigFile 读取并解析 .config，整个进程只做一次。
+//
+// 配置在运行期不会变（serverless 走环境变量；长轮询要改配置本来就得重启），
+// 缓存下来可以避免每次 Config 调用都读一遍文件、刷一遍日志。
+func loadConfigFile() (map[string]json.RawMessage, error) {
+	configOnce.Do(func() {
+		file, err := os.ReadFile(".config")
+		if err != nil {
+			log.Println("Can not read the .config file")
+			configErr = err
+			return
+		}
+
+		config := map[string]json.RawMessage{}
+		if err := json.Unmarshal(file, &config); err != nil {
+			log.Println("Can not parse the .config file")
+			configErr = err
+			return
+		}
+		configMap = config
+	})
+	return configMap, configErr
+}
+
 func Config(name string) (s string) {
 	if Serverless() {
 		return os.Getenv(strings.ToUpper(name))
 	}
 
-	file, err := os.ReadFile(".config")
+	config, err := loadConfigFile()
 	if err != nil {
-		log.Println("Can not read the .config file")
-		return ""
-	}
-
-	config := map[string]json.RawMessage{}
-	if err = json.Unmarshal(file, &config); err != nil {
-		log.Println("Can not parse the .config file")
 		return ""
 	}
 
@@ -221,8 +246,8 @@ func SeekLocation(u *url.URL) *url.URL {
 	return nil
 }
 
-func DownloadFile(u string) (io.ReadCloser, error) {
-	req, err := http.NewRequest("GET", u, nil)
+func DownloadFile(ctx context.Context, u string) (io.ReadCloser, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
 	}

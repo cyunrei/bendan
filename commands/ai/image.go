@@ -14,6 +14,12 @@ import (
 	"github.com/sxyazi/bendan/utils"
 )
 
+// maxImageBytes 是允许交给模型的图片字节上限。
+//
+// 图片会以 base64 内联进请求体，8MB 的原图编码后约 11MB；再大就容易打爆
+// serverless 的内存与 provider 的请求体上限。
+const maxImageBytes = 8 << 20
+
 func extractImage(msg *models.Message) (fileID string, mimeType string) {
 	if len(msg.Photo) > 0 {
 		return msg.Photo[len(msg.Photo)-1].FileID, "image/jpeg"
@@ -37,23 +43,26 @@ func hasImage(msg *models.Message) bool {
 	return id != ""
 }
 
-func downloadImage(bot Bot, fileID string) ([]byte, string, error) {
+func downloadImage(ctx context.Context, bot Bot, fileID string) ([]byte, string, error) {
 	if bot == nil {
 		return nil, "", errors.New("bot is not initialized")
 	}
-	file, err := bot.GetFile(context.Background(), &tgb.GetFileParams{FileID: fileID})
+	file, err := bot.GetFile(ctx, &tgb.GetFileParams{FileID: fileID})
 	if err != nil {
 		return nil, "", err
 	}
-	rc, err := utils.DownloadFile(bot.FileDownloadLink(file))
+	rc, err := utils.DownloadFile(ctx, bot.FileDownloadLink(file))
 	if err != nil {
 		return nil, "", err
 	}
 	defer rc.Close()
 
-	data, err := io.ReadAll(rc)
+	data, err := io.ReadAll(io.LimitReader(rc, maxImageBytes+1))
 	if err != nil {
 		return nil, "", err
+	}
+	if len(data) > maxImageBytes {
+		return nil, "", fmt.Errorf("图片超过 %d MB 上限", maxImageBytes>>20)
 	}
 
 	mimeType := http.DetectContentType(data)
